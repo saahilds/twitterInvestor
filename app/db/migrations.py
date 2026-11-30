@@ -166,6 +166,15 @@ def migrate_tweet_labels_table(engine: Engine) -> None:
     TweetLabel.__table__.create(bind=engine)
 
 
+def migrate_admin_action_dismissals_table(engine: Engine) -> None:
+    inspector = inspect(engine)
+    if "admin_action_dismissals" in inspector.get_table_names():
+        return
+    from app.models.db_models import AdminActionDismissal
+
+    AdminActionDismissal.__table__.create(bind=engine)
+
+
 def run_migrations(engine: Engine) -> None:
     migrate_trades_table(engine)
     migrate_parsed_signals_table(engine)
@@ -174,3 +183,4 @@ def run_migrations(engine: Engine) -> None:
     migrate_parsed_signals_target_portfolio_pct(engine)
     migrate_parsed_signals_needs_review(engine)
     migrate_tweet_labels_table(engine)
+    migrate_admin_action_dismissals_table(engine)

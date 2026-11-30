@@ -146,6 +146,17 @@ class TweetLabel(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)
 
 
+class AdminActionDismissal(Base):
+    """Operator dismissals for admin-hub items (stay until dismissed/fixed)."""
+
+    __tablename__ = "admin_action_dismissals"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    item_key: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    dismissed_by: Mapped[str] = mapped_column(String(64), default="dashboard")
+    dismissed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)
+
+
 class ParserFeedback(Base):
     """Dashboard Wrong-label corrections for training (does not affect live orders)."""
 
