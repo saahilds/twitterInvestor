@@ -206,19 +206,18 @@ class RobinhoodSessionManager:
                 )
                 return self.reauth_snapshot()
 
-        if not is_prompt_ready():
-            with self._lock:
-                self._reauth.message = (
-                    "Prompt not issued yet — wait for the Robinhood app notification, "
-                    "approve it, then confirm again."
-                )
-            return self.reauth_snapshot()
-
+        # Accept confirm even before prompt_ready: RH push can beat our discovery.
         if signal_approval_confirmed():
             with self._lock:
-                self._reauth.message = (
-                    "Approval recorded — finishing login without get_prompts_status."
-                )
+                if is_prompt_ready():
+                    self._reauth.message = (
+                        "Approval recorded — finishing login without get_prompts_status."
+                    )
+                else:
+                    self._reauth.message = (
+                        "Approval recorded — waiting for Robinhood to issue the "
+                        "device prompt, then finishing login."
+                    )
         return self.reauth_snapshot()
 
     def submit_reauth_code(self, code: str) -> ReauthJobSnapshot:

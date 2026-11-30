@@ -1802,9 +1802,8 @@
     }
 
     function applyAwaitingApprovalUi(job) {
-      // Show confirm for any in-flight approval wait. Do not gate on prompt_ready:
-      // older bot processes omit that field, and the confirm endpoint already
-      // returns a clear message if the phone prompt has not been issued yet.
+      // Show confirm for any in-flight approval wait. Do not gate visibility on
+      // prompt_ready (older bot processes omit it; RH push can also beat it).
       const needCode = !!job.code_needed;
       const needConfirm = !reauthConfirmSent && !needCode;
       setReauthActions({ showConfirm: needConfirm, showCode: needCode });
@@ -1815,12 +1814,23 @@
         );
       } else if (reauthConfirmSent) {
         setReauthBanner(job.message || "Approval recorded — finishing login…", "info");
+      } else if (job.prompt_ready === false) {
+        setReauthBanner(
+          "Waiting for the Robinhood phone prompt… Approve it when it arrives, then click “I approved on phone”.",
+          "info"
+        );
       } else {
         setReauthBanner(
           "Approve in the Robinhood app, then click “I approved on phone”.",
           "info"
         );
       }
+    }
+
+    function approvalWasRecorded(job) {
+      if (job && job.approval_confirmed === true) return true;
+      const msg = String((job && job.message) || "").toLowerCase();
+      return msg.includes("approval recorded");
     }
 
     async function pollReauthStatus() {
@@ -1838,9 +1848,15 @@
         if (!res.ok) {
           throw new Error(job.detail || `confirm ${res.status}`);
         }
-        reauthConfirmSent = true;
-        setReauthBanner(job.message || "Approval recorded — finishing login…", "info");
-        setReauthActions({ showConfirm: false, showCode: !!job.code_needed });
+        if (approvalWasRecorded(job)) {
+          reauthConfirmSent = true;
+          setReauthBanner(job.message || "Approval recorded — finishing login…", "info");
+          setReauthActions({ showConfirm: false, showCode: !!job.code_needed });
+        } else {
+          // Keep the button if the server has not accepted the confirm yet.
+          setReauthBanner(job.message || "Confirm not accepted yet — try again in a moment.", "info");
+          setReauthActions({ showConfirm: true, showCode: !!job.code_needed });
+        }
       } catch (err) {
         setReauthBanner(String(err.message || err), "bad");
       } finally {
