@@ -67,13 +67,19 @@ def clear_approval_signals() -> None:
 
 
 def signal_approval_confirmed() -> bool:
-    """Mark the in-flight device prompt as approved (skip get_prompts_status)."""
-    if not _prompt_ready.is_set():
-        return False
+    """Mark device approval as confirmed (skip get_prompts_status).
+
+    Safe to call before ``_prompt_ready``: the phone push often arrives before
+    our login thread discovers the challenge. ``_wait_for_user_approval`` still
+    runs only after the prompt exists, and will see this event immediately.
+    """
     _approval_confirmed.set()
     logger.info(
         "robinhood_approval_confirmed_by_user",
-        extra={"event_type": "robinhood_auth"},
+        extra={
+            "event_type": "robinhood_auth",
+            "context": {"prompt_ready": _prompt_ready.is_set()},
+        },
     )
     return True
 

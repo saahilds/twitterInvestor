@@ -64,13 +64,16 @@ def test_validate_sheriff_raises_on_repeated_empty_prompt_polls() -> None:
             )
 
 
-def test_user_confirm_signal_requires_prompt_ready() -> None:
+def test_user_confirm_signal_can_precede_prompt_ready() -> None:
     from app.execution import robinhood_device_approval as dap
 
     dap.clear_approval_signals()
-    assert dap.signal_approval_confirmed() is False
-    dap._prompt_ready.set()
+    # Phone push can arrive before our login thread marks prompt_ready.
     assert dap.signal_approval_confirmed() is True
+    assert dap.is_approval_confirmed() is True
+    assert dap.is_prompt_ready() is False
+    dap._prompt_ready.set()
+    assert dap.is_prompt_ready() is True
     assert dap.is_approval_confirmed() is True
 
 

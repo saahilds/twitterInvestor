@@ -1,6 +1,7 @@
 import logging
 import threading
 import time
+from datetime import datetime, timezone
 from unittest.mock import patch
 
 from app.config.settings import Settings
@@ -181,6 +182,28 @@ def test_ensure_session_skips_login_without_pickle() -> None:
 
     assert error == "robinhood_login_required"
     rh_mock.login.assert_not_called()
+
+
+def test_confirm_reauth_before_prompt_ready_is_queued() -> None:
+    from app.execution import robinhood_device_approval as dap
+
+    settings = Settings(
+        robinhood_username="user",
+        robinhood_password="pass",
+        robinhood_reauth_timeout_seconds=30,
+    )
+    with patch("app.execution.robinhood_session.seed_auth_meta_from_pickle_mtime"):
+        manager = RobinhoodSessionManager(settings=settings, logger=logging.getLogger("test"))
+
+    dap.clear_approval_signals()
+    with manager._lock:
+        manager._reauth.status = "awaiting_approval"
+        manager._reauth.started_at = datetime.now(timezone.utc)
+
+    snap = manager.confirm_reauth_approval()
+    assert dap.is_approval_confirmed() is True
+    assert dap.is_prompt_ready() is False
+    assert "Approval recorded" in (snap.message or "")
 
 
 def test_reauth_single_flight_while_awaiting() -> None:

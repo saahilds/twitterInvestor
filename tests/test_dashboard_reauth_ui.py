@@ -28,4 +28,5 @@ def test_dashboard_shows_confirm_without_prompt_ready_gate() -> None:
     assert "!!job.prompt_ready" not in html
     assert "applyAwaitingApprovalUi" in html
     assert "maybeResumeRhReauth" in html
+    assert "approvalWasRecorded" in html
     assert "I approved on phone" in html
