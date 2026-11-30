@@ -166,6 +166,21 @@ class RobinhoodReauthCodeRequest(BaseModel):
     code: str
 
 
+class DashboardSignalLegRead(BaseModel):
+    """One parsed leg on a tweet card (multi-leg alerts show several)."""
+
+    signal_id: int
+    action: str
+    ticker: str | None = None
+    confidence: float | None = None
+    rejection_reason: str | None = None
+    buy_conviction: str | None = None
+    traded: bool = False
+    trade_status: str | None = None
+    trade_amount_usd: float | None = None
+    label_action: str | None = None
+
+
 class DashboardTweetRead(TweetRead):
     signal_action: str | None = None
     signal_ticker: str | None = None
@@ -176,6 +191,7 @@ class DashboardTweetRead(TweetRead):
     trade_status: str | None = None
     trade_amount_usd: float | None = None
     feedback_correct_action: str | None = None
+    signals: list[DashboardSignalLegRead] = Field(default_factory=list)
 
 
 class ParserFeedbackCreate(BaseModel):

@@ -36,6 +36,7 @@ from app.models.schemas import (
     ChartPointRead,
     DailyDigestRead,
     DashboardSnapshot,
+    DashboardSignalLegRead,
     DashboardTweetRead,
     HealthResponse,
     ParsedSignalRead,
@@ -117,6 +118,7 @@ def create_router(
     def _tweet_to_dashboard_read(
         tweet: Tweet,
         feedback_map: dict[str, str] | None = None,
+        label_map: dict[tuple[str, str | None], str] | None = None,
     ) -> DashboardTweetRead:
         latest = None
         if tweet.parsed_signals:
@@ -126,6 +128,31 @@ def create_router(
         trade_status = None
         trade_amount = None
         buy_conviction = None
+        legs: list[DashboardSignalLegRead] = []
+        for signal in sorted(
+            tweet.parsed_signals or [],
+            key=lambda row: (0 if row.action == SignalAction.SELL else 1, row.created_at),
+        ):
+            leg_trades = list(signal.trades) if signal.trades else []
+            leg_trade = max(leg_trades, key=lambda row: row.created_at) if leg_trades else None
+            leg_buy = None
+            if signal.action == SignalAction.BUY:
+                leg_buy = infer_buy_conviction(signal.raw_text or tweet.text).value
+            label_key = (tweet.tweet_id, signal.ticker)
+            legs.append(
+                DashboardSignalLegRead(
+                    signal_id=signal.id,
+                    action=signal.action.value,
+                    ticker=signal.ticker,
+                    confidence=signal.confidence,
+                    rejection_reason=signal.rejection_reason,
+                    buy_conviction=leg_buy,
+                    traded=leg_trade is not None,
+                    trade_status=leg_trade.status if leg_trade is not None else None,
+                    trade_amount_usd=leg_trade.amount_usd if leg_trade is not None else None,
+                    label_action=(label_map or {}).get(label_key),
+                )
+            )
         if latest is not None:
             trades = list(latest.trades) if latest.trades else []
             if not trades:
@@ -149,6 +176,7 @@ def create_router(
                     "trade_amount_usd": trade_amount,
                 }
             )
+        payload["signals"] = legs
         if feedback_map and tweet.tweet_id in feedback_map:
             payload["feedback_correct_action"] = feedback_map[tweet.tweet_id]
         return DashboardTweetRead(**payload)
@@ -156,6 +184,15 @@ def create_router(
     def _feedback_map(db: Session) -> dict[str, str]:
         rows = db.execute(select(ParserFeedback).order_by(ParserFeedback.created_at.desc()).limit(500)).scalars().all()
         return {row.tweet_id: row.correct_action.value for row in rows}
+
+    def _label_map(db: Session) -> dict[tuple[str, str | None], str]:
+        rows = db.execute(select(TweetLabel).order_by(TweetLabel.created_at.desc()).limit(1000)).scalars().all()
+        out: dict[tuple[str, str | None], str] = {}
+        for row in rows:
+            key = (row.tweet_id, row.ticker)
+            if key not in out:
+                out[key] = row.action.value
+        return out
 
     def _session_snapshot():
         if rh_session is not None:
@@ -552,7 +589,8 @@ def create_router(
                 sort=normalize_tweet_sort(sort),
             )
             feedback = _feedback_map(db)
-        return [_tweet_to_dashboard_read(row, feedback) for row in rows]
+            labels = _label_map(db)
+        return [_tweet_to_dashboard_read(row, feedback, labels) for row in rows]
 
     @router.get("/dashboard/trades", response_model=list[TradeRead])
     async def dashboard_trades(
@@ -722,8 +760,13 @@ def create_router(
         signal_id: int,
         body: ReviewQueueLabelCreate,
     ) -> ReviewQueueLabelRead:
-        if body.action not in {SignalAction.BUY, SignalAction.SELL}:
-            raise HTTPException(status_code=422, detail="action_must_be_buy_or_sell")
+        if body.action not in {
+            SignalAction.BUY,
+            SignalAction.SELL,
+            SignalAction.IGNORE,
+            SignalAction.WATCH,
+        }:
+            raise HTTPException(status_code=422, detail="unsupported_label_action")
         with session_factory() as db:
             signal = db.execute(
                 select(ParsedSignal)

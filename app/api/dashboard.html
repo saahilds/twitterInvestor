@@ -1313,6 +1313,22 @@
       await loadTweets();
     }
 
+    async function submitLegLabel(signalId, action) {
+      const res = await fetch(`/dashboard/review-queue/${signalId}/label`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      await loadTweets();
+    }
+
+    async function undoLegLabel(signalId) {
+      const res = await fetch(`/dashboard/review-queue/${signalId}/label`, { method: "DELETE" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      await loadTweets();
+    }
+
     async function loadReviewQueue() {
       const res = await fetch("/dashboard/review-queue?limit=50");
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -1653,49 +1669,62 @@
           : describeTweetFilters();
       for (const t of tweets) {
         const li = document.createElement("li");
-        const sig = signalBadge(t.signal_action, t.signal_ticker, t.signal_rejection_reason);
-        const conviction = convictionBadge(t.buy_conviction);
-        const traded = t.traded
-          ? `<span class="badge filled" title="${esc(t.trade_status || "")}">traded ${t.trade_amount_usd != null ? fmtUsd(t.trade_amount_usd) : ""}</span>`
+        const legs = Array.isArray(t.signals) ? t.signals : [];
+        const multi = legs.length > 1
+          ? `<span class="badge info">${legs.length} legs</span>`
           : "";
         const link = t.url
           ? `<a href="${esc(t.url)}" target="_blank" rel="noopener">Open on X</a>`
           : "";
-        let feedbackHtml = "";
-        if (t.feedback_correct_action) {
-          feedbackHtml = `<div class="meta"><span class="badge watch">Labeled: should be ${esc(t.feedback_correct_action)}</span>
-            <button type="button" class="feedback-undo" data-tweet-id="${esc(t.tweet_id)}">Undo</button></div>`;
+        let legsHtml = "";
+        if (legs.length) {
+          legsHtml = legs.map((leg) => {
+            const sig = signalBadge(leg.action, leg.ticker, leg.rejection_reason);
+            const conviction = convictionBadge(leg.buy_conviction);
+            const traded = leg.traded
+              ? `<span class="badge filled" title="${esc(leg.trade_status || "")}">traded ${leg.trade_amount_usd != null ? fmtUsd(leg.trade_amount_usd) : ""}</span>`
+              : "";
+            let feedbackHtml = "";
+            if (leg.label_action) {
+              feedbackHtml = `<span class="badge watch">Labeled: ${esc(leg.label_action)}</span>
+                <button type="button" class="leg-label-undo" data-signal-id="${leg.signal_id}">Undo</button>`;
+            } else {
+              feedbackHtml = `<span class="leg-label-actions" data-signal-id="${leg.signal_id}">
+                <button type="button" data-action="BUY">Wrong: BUY</button>
+                <button type="button" data-action="SELL">Wrong: SELL</button>
+                <button type="button" data-action="IGNORE">Wrong: IGNORE</button>
+              </span>`;
+            }
+            return `<div class="meta leg-row">${sig}${conviction}${traded}${feedbackHtml}</div>`;
+          }).join("");
         } else {
-          feedbackHtml = `<div class="meta feedback-actions" data-tweet-id="${esc(t.tweet_id)}">
-            <button type="button" data-action="BUY">Wrong: BUY</button>
-            <button type="button" data-action="SELL">Wrong: SELL</button>
-            <button type="button" data-action="IGNORE">Wrong: IGNORE</button>
-          </div>`;
+          const sig = signalBadge(t.signal_action, t.signal_ticker, t.signal_rejection_reason);
+          legsHtml = `<div class="meta">${sig}${convictionBadge(t.buy_conviction)}</div>`;
         }
         li.innerHTML = `
-          <div class="meta">${sig}${conviction}${traded}
+          <div class="meta">${multi}
             <span class="time" title="${esc(tweetTimeTitle(t))}">${fmtRelative(t.posted_at)}</span>
             ${link}
           </div>
           <div class="body">${esc(t.text)}</div>
-          ${feedbackHtml}`;
+          ${legsHtml}`;
         tweetFeed.appendChild(li);
       }
-      tweetFeed.querySelectorAll(".feedback-actions button").forEach((btn) => {
+      tweetFeed.querySelectorAll(".leg-label-actions button").forEach((btn) => {
         btn.addEventListener("click", async () => {
-          const tweetId = btn.parentElement.dataset.tweetId;
+          const signalId = btn.parentElement.dataset.signalId;
           try {
             btn.disabled = true;
-            await submitFeedback(tweetId, btn.dataset.action);
+            await submitLegLabel(signalId, btn.dataset.action);
           } catch (err) {
-            alert(`Feedback failed: ${err.message}`);
+            alert(`Label failed: ${err.message}`);
             btn.disabled = false;
           }
         });
       });
-      tweetFeed.querySelectorAll(".feedback-undo").forEach((btn) => {
+      tweetFeed.querySelectorAll(".leg-label-undo").forEach((btn) => {
         btn.addEventListener("click", async () => {
-          await undoFeedback(btn.dataset.tweetId);
+          await undoLegLabel(btn.dataset.signalId);
         });
       });
     }
