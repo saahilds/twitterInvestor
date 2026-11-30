@@ -16,12 +16,20 @@ Out of scope until after (1) and (2): live options, trailing stops, shorts, spre
 
 | Topic | Decision |
 |---|---|
-| Correction + execute | Label **and** re-place the corrected leg when within market hours |
+| Correction + execute | Label **and** place the corrected leg (not label-only) |
+| After hours / 23/5 | Place as **GTC** so the order survives until it can fill (markets moving toward 23/5) |
 | Missing legs | Dashboard **Add missing leg** so you can see / fix / manually trade |
 | Execution order | **Sells before buys** in the same tweet (create liquidity for adds) |
 | Live vs paper | Keep multi-leg **live** under existing trading switches |
 | Retrain | Include classifier retrain **in this phase** |
+| Alphabet symbol | **GOOGL** |
+| Admin hub retention | Stay until you **dismiss** or **fix** |
+| Dashboard URL in alerts | `http://100.125.147.2:8000/dashboard` |
+| ntfy volume | **Always** on live successes; **especially** on failures (higher priority) |
+| PR shape | **One PR**, separate commits, stay on `cursor/complex-orders-paper-2dee` |
 | Golden case | QCOM full sell (~5%) + GOOGL 4% buy + 1% cash (tweet text below) |
+
+Note: live broker code today uses `timeInForce="gfd"` and `extendedHours=False`. Phase 1 must flip the relevant path(s) to **GTC**; whether that is all live orders or only admin/re-execute is an open question below.
 
 ### Labeling storage (best judgment)
 
@@ -78,7 +86,7 @@ Expected legs: `SELL $QCOM` (full / ~100% of position), `BUY $GOOGL` (~4% port).
 
 - Per-leg Wrong → pick correct action (BUY / SELL / IGNORE / WATCH).
 - Writes `tweet_labels` for retrain.
-- If market hours and action is BUY/SELL: run the same risk + order path for that leg (live when live trading is on). Outside hours: label only (or queue — see open questions).
+- If action is BUY/SELL: run the same risk + order path for that leg (live when live trading is on), using **GTC** so after-hours / 23/5 can still fill.
 - Undo label without automatically undoing a live fill (cancel/revert is separate / manual unless we add it later).
 
 ### 1C. Add missing leg
@@ -147,9 +155,6 @@ Cluster `needs_review` / low confidence / IGNORE trade-like / feedback mismatche
 
 ## Remaining questions
 
-1. **Outside market hours:** If you correct or add a leg after the close, should we **queue it for next open** (auto-place) or **label only** until you hit Execute at open?
-2. **Admin hub retention:** How long should items stay — until you dismiss, until fixed, or auto-expire (e.g. 24h)?
-3. **Tailscale dashboard URL:** What URL should notifications cite (e.g. `http://<tailscale-name>:8000/`)? If you share it we bake it into alert text via settings.
-4. **Alert volume:** Notify on **every** live submit + every fail, or submits only for multi-leg / failures always?
-5. **GOOGL vs GOOG:** Robinhood account uses which symbol for Alphabet? (Parser will emit `$GOOGL` from the tweet; we should map if the brokerage symbol differs.)
-6. **PR shape:** One PR for Phase 1, or stack (parser+tests → dashboard/hub → alerts → retrain)?
+1. **GTC scope:** Today every live order is `gfd` (good for day). Should **all** live equity orders become **GTC** (tweet-driven multi-leg + admin correct/add), or only admin/re-execute / after-hours placements?
+2. **Extended hours:** With 23/5 coming, should we also set `extendedHours=true` on those orders now, or keep regular-session-only until you flip a setting later?
+3. Anything else you want in v1 of the admin hub besides: failed trades, partial/missing multi-legs, needs-review trade alerts, and RH reauth prompts?
