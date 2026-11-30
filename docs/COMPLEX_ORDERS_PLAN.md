@@ -1,6 +1,6 @@
 # Plan: multi-leg trade alerts, then stop-loss / options
 
-Status: **plan updated 2026-11-24 — not implemented yet on this branch.**
+Status: **Phase 1 implemented on `cursor/complex-orders-paper-2dee` (PR #10) — restart bot off-hours to load.**
 
 Priority order:
 
@@ -32,7 +32,7 @@ Out of scope until after (1) and (2): live options, trailing stops, shorts, spre
 | Extended hours | **`extendedHours=true`** on live equity orders (settings-gated so we can flip off) |
 | Admin hub v1 | Failed trades, partial/missing multi-legs, needs-review trade alerts, RH reauth — dismiss/fix to clear |
 
-Note: broker code today uses `timeInForce="gfd"` and `extendedHours=False`. Phase 1 flips both.
+Note: Phase 1 flips live equity orders to `timeInForce="gtc"` and `extendedHours=true` (settings-gated).
 
 ### Labeling storage (best judgment)
 
@@ -65,16 +65,9 @@ Expected legs: `SELL $QCOM` (full / ~100% of position), `BUY $GOOGL` (~4% port).
 ### Parsing / execution
 
 - `segment_trade_units` → one segment per cashtag; hybrid/rules classify each.
-- Worker loops all non-`IGNORE` signals and executes each (order today is parse order, **not** yet sells-first).
-- Live submit / fail already call `AlertService` (`live_order_submitted`, `trade_failed`) when ntfy is configured — but there is no centralized dashboard place to **act** on those events.
-
-### Gaps
-
-- Tweet feed shows only the **latest** signal badge.
-- Tweet-scoped “Wrong: …” cannot correct mixed legs.
-- No “add missing leg” when a cashtag never became a `ParsedSignal`.
-- No top-of-dashboard **admin hub** for “needs you now” items.
-- Phone alerts exist for some events; trade success/fail formatting / priority / deep links into the hub are weak or easy to miss.
+- Worker executes SELL legs before BUY within a tweet.
+- Live submit / fail call `AlertService` with dashboard deep links + higher failure priority.
+- Dashboard shows all legs, per-leg correct+execute, add-missing-leg, and admin action hub.
 
 ---
 
