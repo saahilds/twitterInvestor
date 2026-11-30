@@ -28,8 +28,11 @@ Out of scope until after (1) and (2): live options, trailing stops, shorts, spre
 | ntfy volume | **Always** on live successes; **especially** on failures (higher priority) |
 | PR shape | **One PR**, separate commits, stay on `cursor/complex-orders-paper-2dee` |
 | Golden case | QCOM full sell (~5%) + GOOGL 4% buy + 1% cash (tweet text below) |
+| GTC scope | **All** live equity orders (`gtc` replaces `gfd`) — same daytime fill behavior; survives close / 23/5 |
+| Extended hours | **`extendedHours=true`** on live equity orders (settings-gated so we can flip off) |
+| Admin hub v1 | Failed trades, partial/missing multi-legs, needs-review trade alerts, RH reauth — dismiss/fix to clear |
 
-Note: live broker code today uses `timeInForce="gfd"` and `extendedHours=False`. Phase 1 must flip the relevant path(s) to **GTC**; whether that is all live orders or only admin/re-execute is an open question below.
+Note: broker code today uses `timeInForce="gfd"` and `extendedHours=False`. Phase 1 flips both.
 
 ### Labeling storage (best judgment)
 
@@ -155,6 +158,4 @@ Cluster `needs_review` / low confidence / IGNORE trade-like / feedback mismatche
 
 ## Remaining questions
 
-1. **GTC scope:** Today every live order is `gfd` (good for day). Should **all** live equity orders become **GTC** (tweet-driven multi-leg + admin correct/add), or only admin/re-execute / after-hours placements?
-2. **Extended hours:** With 23/5 coming, should we also set `extendedHours=true` on those orders now, or keep regular-session-only until you flip a setting later?
-3. Anything else you want in v1 of the admin hub besides: failed trades, partial/missing multi-legs, needs-review trade alerts, and RH reauth prompts?
+None for Phase 1 kickoff. Revisit stop-loss questions at Phase 2.
