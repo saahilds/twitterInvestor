@@ -403,8 +403,8 @@ class RobinhoodBroker:
             quantity=quantity,
             limitPrice=limit_price,
             account_number=self._account_number,
-            timeInForce="gfd",
-            extendedHours=False,
+            timeInForce=self._time_in_force(),
+            extendedHours=self._extended_hours(),
         )
 
         order_id = None
@@ -475,7 +475,7 @@ class RobinhoodBroker:
             symbol=ticker,
             amountInDollars=amount_usd,
             account_number=self._account_number,
-            timeInForce="gfd",
+            timeInForce=self._time_in_force(),
         )
         if isinstance(response, dict):
             return response
@@ -486,8 +486,15 @@ class RobinhoodBroker:
             symbol=ticker,
             quantity=quantity,
             account_number=self._account_number,
-            timeInForce="gfd",
+            timeInForce=self._time_in_force(),
         )
         if isinstance(response, dict):
             return response
         return {"response": response}
+
+    def _time_in_force(self) -> str:
+        value = str(getattr(self.settings, "order_time_in_force", "gtc") or "gtc").lower()
+        return value if value in {"gtc", "gfd"} else "gtc"
+
+    def _extended_hours(self) -> bool:
+        return bool(getattr(self.settings, "order_extended_hours", True))

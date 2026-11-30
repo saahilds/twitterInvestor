@@ -42,6 +42,7 @@ alert_service = AlertService(
     rejected_reasons=settings.alert_rejected_reasons,
     on_worker_errors=settings.alert_on_worker_errors,
     cooldown_seconds=settings.alert_cooldown_seconds,
+    dashboard_url=settings.alert_dashboard_url,
     logger=logger,
 )
 digest_service = DailyDigestService(SessionLocal)
@@ -73,6 +74,7 @@ risk_config = RiskConfig(
     cooldown_seconds=settings.cooldown_seconds,
     duplicate_window_seconds=settings.duplicate_window_seconds,
     trading_window_enabled=settings.trading_window_enabled,
+    order_extended_hours=settings.order_extended_hours,
     us_symbols_only=settings.us_symbols_only,
     max_trades_per_ticker_per_day=settings.max_trades_per_ticker_per_day,
     daily_limit_counts_simulation=settings.daily_limit_counts_simulation,

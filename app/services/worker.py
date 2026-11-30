@@ -298,7 +298,20 @@ class BotOrchestrator:
                 source_tweet_id=tweet.tweet_id,
                 extra_known_tickers=known_tickers,
             )
-            for signal in signals:
+            # Sells first so trims fund same-tweet buys (multi-leg rotations).
+            ordered = sorted(
+                signals,
+                key=lambda s: (
+                    0
+                    if s.action == SignalAction.SELL
+                    else 1
+                    if s.action == SignalAction.BUY
+                    else 2
+                    if s.action == SignalAction.WATCH
+                    else 3
+                ),
+            )
+            for signal in ordered:
                 if signal.action == SignalAction.IGNORE:
                     continue
 

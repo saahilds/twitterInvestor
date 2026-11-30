@@ -38,6 +38,8 @@ class RiskConfig:
     cooldown_seconds: int
     duplicate_window_seconds: int
     trading_window_enabled: bool = True
+    # When True, allow placing GTC/extended-hours orders outside RTH.
+    order_extended_hours: bool = True
     us_symbols_only: bool = True
     max_trades_per_ticker_per_day: int = 1
     daily_limit_counts_simulation: bool = False
@@ -90,7 +92,11 @@ class RiskManager:
         if self.config.us_symbols_only and not _is_us_symbol(ticker):
             return RiskCheckResult(allowed=False, reason=f"non_us_symbol:{ticker}")
 
-        if self.config.trading_window_enabled and not is_within_regular_market_hours(as_of):
+        if (
+            self.config.trading_window_enabled
+            and not self.config.order_extended_hours
+            and not is_within_regular_market_hours(as_of)
+        ):
             return RiskCheckResult(allowed=False, reason="outside_market_hours")
 
         portfolio = resolve_portfolio_value(
