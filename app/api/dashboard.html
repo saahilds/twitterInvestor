@@ -223,6 +223,34 @@
       border: 1px solid var(--border);
       color: var(--text);
     }
+    #adminHub {
+      display: none;
+      margin-bottom: 1rem;
+      padding: 0.75rem 1rem;
+      border-radius: 10px;
+      border: 1px solid rgba(251, 191, 36, 0.45);
+      background: rgba(251, 191, 36, 0.08);
+    }
+    #adminHub h2 {
+      margin: 0 0 0.5rem;
+      font-size: 0.85rem;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: #fde68a;
+    }
+    #adminHubList { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.45rem; }
+    #adminHubList li {
+      display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center;
+      font-size: 0.8125rem; padding: 0.45rem 0.55rem;
+      background: rgba(15, 23, 42, 0.45); border-radius: 8px; border: 1px solid var(--border);
+    }
+    #adminHubList .hub-title { font-weight: 650; }
+    #adminHubList .hub-detail { color: var(--muted); flex: 1 1 12rem; }
+    .add-leg-row { display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; margin-top: 0.35rem; }
+    .add-leg-row input, .add-leg-row select {
+      background: var(--bg-elevated); color: var(--text); border: 1px solid var(--border);
+      border-radius: 6px; padding: 0.25rem 0.4rem; font-size: 0.75rem;
+    }
     #errorBanner, #workerBanner, #reauthBanner {
       display: none;
       padding: 0.65rem 1rem;
@@ -482,6 +510,10 @@
       </div>
     </header>
 
+    <div id="adminHub" aria-label="Admin action hub">
+      <h2>Admin action hub</h2>
+      <ul id="adminHubList"></ul>
+    </div>
     <div id="errorBanner"></div>
     <div id="workerBanner"></div>
     <div id="reauthBanner"></div>
@@ -1314,19 +1346,110 @@
     }
 
     async function submitLegLabel(signalId, action) {
-      const res = await fetch(`/dashboard/review-queue/${signalId}/label`, {
+      const payload = { action, execute: action === "BUY" || action === "SELL" };
+      if (action === "BUY") {
+        const pct = window.prompt("Buy allocation % of sleeve (blank = default sizing):", "");
+        if (pct != null && pct.trim()) payload.portfolio_allocation_pct = Number(pct);
+      }
+      if (action === "SELL") {
+        const frac = window.prompt("Sell fraction of position (1 = full, blank = full):", "1");
+        if (frac != null && frac.trim()) payload.sell_fraction = Number(frac);
+      }
+      const res = await fetch(`/dashboard/signals/${signalId}/correct`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action }),
+        body: JSON.stringify(payload),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      await loadTweets();
+      const body = await res.json();
+      if (body.rejection_reason) {
+        alert(`Labeled ${action}; order not placed: ${body.rejection_reason}`);
+      }
+      await Promise.all([loadTweets(), loadAdminActions()]);
     }
 
     async function undoLegLabel(signalId) {
       const res = await fetch(`/dashboard/review-queue/${signalId}/label`, { method: "DELETE" });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       await loadTweets();
+    }
+
+    async function addMissingLeg(tweetId, form) {
+      const ticker = (form.querySelector("[name=ticker]")?.value || "").trim().toUpperCase();
+      const action = form.querySelector("[name=action]")?.value || "BUY";
+      const pctRaw = form.querySelector("[name=pct]")?.value || "";
+      const execute = form.querySelector("[name=execute]")?.checked !== false;
+      if (!ticker) throw new Error("ticker required");
+      const payload = { ticker, action, execute };
+      if (pctRaw.trim()) {
+        if (action === "BUY") payload.portfolio_allocation_pct = Number(pctRaw);
+        if (action === "SELL") payload.sell_fraction = Number(pctRaw);
+      }
+      const res = await fetch(`/dashboard/tweets/${encodeURIComponent(tweetId)}/legs`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const body = await res.json();
+      if (body.rejection_reason) {
+        alert(`Leg added; order not placed: ${body.rejection_reason}`);
+      }
+      await Promise.all([loadTweets(), loadAdminActions()]);
+    }
+
+    async function loadAdminActions() {
+      const hub = document.getElementById("adminHub");
+      const list = document.getElementById("adminHubList");
+      if (!hub || !list) return;
+      const res = await fetch("/dashboard/admin-actions?limit=40");
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const items = await res.json();
+      list.innerHTML = "";
+      if (!items.length) {
+        hub.style.display = "none";
+        return;
+      }
+      hub.style.display = "block";
+      for (const item of items) {
+        const li = document.createElement("li");
+        const primary = item.kind === "rh_reauth"
+          ? `<button type="button" class="hub-reauth">Confirm RH</button>`
+          : (item.tweet_id
+            ? `<button type="button" class="hub-open" data-tweet-id="${esc(item.tweet_id)}">Open tweet</button>`
+            : "");
+        li.innerHTML = `
+          <span class="badge ${item.kind === "trade_failed" ? "failed" : "watch"}">${esc(item.kind)}</span>
+          <span class="hub-title">${esc(item.title)}</span>
+          <span class="hub-detail">${esc(item.detail || "")}</span>
+          ${primary}
+          <button type="button" class="hub-dismiss" data-key="${esc(item.item_key)}">Dismiss</button>`;
+        list.appendChild(li);
+      }
+      list.querySelectorAll(".hub-dismiss").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          await fetch(`/dashboard/admin-actions/${encodeURIComponent(btn.dataset.key)}/dismiss`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({}),
+          });
+          await loadAdminActions();
+        });
+      });
+      list.querySelectorAll(".hub-reauth").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          document.getElementById("reauthBtn")?.scrollIntoView({ behavior: "smooth", block: "center" });
+        });
+      });
+      list.querySelectorAll(".hub-open").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const feed = document.getElementById("tweetFeed");
+          const match = [...feed.querySelectorAll("li")].find((li) =>
+            li.innerHTML.includes(btn.dataset.tweetId) || li.dataset.tweetId === btn.dataset.tweetId
+          );
+          if (match) match.scrollIntoView({ behavior: "smooth", block: "center" });
+        });
+      });
     }
 
     async function loadReviewQueue() {
@@ -1492,7 +1615,7 @@
       applyRefreshIntervals(data.health);
       syncActiveManagerFromData(data);
       renderActivity(dashboardState);
-      await Promise.all([loadTweets(), loadTrades(), loadReviewQueue()]);
+      await Promise.all([loadTweets(), loadTrades(), loadReviewQueue(), loadAdminActions()]);
       activityCountdown = Math.round(ACTIVITY_MS / 1000);
       return data;
     }
@@ -1701,13 +1824,26 @@
           const sig = signalBadge(t.signal_action, t.signal_ticker, t.signal_rejection_reason);
           legsHtml = `<div class="meta">${sig}${convictionBadge(t.buy_conviction)}</div>`;
         }
+        const addLeg = `<form class="add-leg-row" data-tweet-id="${esc(t.tweet_id)}">
+            <input name="ticker" placeholder="TICKER" size="6" required />
+            <select name="action">
+              <option value="BUY">BUY</option>
+              <option value="SELL">SELL</option>
+              <option value="IGNORE">IGNORE</option>
+            </select>
+            <input name="pct" placeholder="% or frac" size="6" />
+            <label style="font-size:0.72rem;color:var(--muted)"><input type="checkbox" name="execute" checked /> execute</label>
+            <button type="submit">Add leg</button>
+          </form>`;
+        li.dataset.tweetId = t.tweet_id;
         li.innerHTML = `
           <div class="meta">${multi}
             <span class="time" title="${esc(tweetTimeTitle(t))}">${fmtRelative(t.posted_at)}</span>
             ${link}
           </div>
           <div class="body">${esc(t.text)}</div>
-          ${legsHtml}`;
+          ${legsHtml}
+          ${addLeg}`;
         tweetFeed.appendChild(li);
       }
       tweetFeed.querySelectorAll(".leg-label-actions button").forEach((btn) => {
@@ -1717,7 +1853,7 @@
             btn.disabled = true;
             await submitLegLabel(signalId, btn.dataset.action);
           } catch (err) {
-            alert(`Label failed: ${err.message}`);
+            alert(`Correct/place failed: ${err.message}`);
             btn.disabled = false;
           }
         });
@@ -1725,6 +1861,19 @@
       tweetFeed.querySelectorAll(".leg-label-undo").forEach((btn) => {
         btn.addEventListener("click", async () => {
           await undoLegLabel(btn.dataset.signalId);
+        });
+      });
+      tweetFeed.querySelectorAll("form.add-leg-row").forEach((form) => {
+        form.addEventListener("submit", async (ev) => {
+          ev.preventDefault();
+          const btn = form.querySelector("button[type=submit]");
+          try {
+            if (btn) btn.disabled = true;
+            await addMissingLeg(form.dataset.tweetId, form);
+          } catch (err) {
+            alert(`Add leg failed: ${err.message}`);
+            if (btn) btn.disabled = false;
+          }
         });
       });
     }

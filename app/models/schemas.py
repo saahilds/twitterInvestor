@@ -241,6 +241,64 @@ class ReviewQueueLabelRead(BaseModel):
     label_id: int
 
 
+class SignalCorrectRequest(BaseModel):
+    action: SignalAction
+    execute: bool = True
+    portfolio_allocation_pct: float | None = None
+    sell_fraction: float | None = None
+    labeled_by: str = "dashboard"
+
+
+class SignalCorrectResponse(BaseModel):
+    signal_id: int
+    tweet_id: str
+    ticker: str | None
+    action: SignalAction
+    label_id: int
+    executed: bool = False
+    trade_id: int | None = None
+    rejection_reason: str | None = None
+
+
+class AddMissingLegRequest(BaseModel):
+    ticker: str
+    action: SignalAction
+    execute: bool = True
+    portfolio_allocation_pct: float | None = None
+    sell_fraction: float | None = None
+    segment_text: str | None = None
+    labeled_by: str = "dashboard"
+
+
+class AddMissingLegResponse(BaseModel):
+    signal_id: int
+    tweet_id: str
+    ticker: str
+    action: SignalAction
+    label_id: int
+    executed: bool = False
+    trade_id: int | None = None
+    rejection_reason: str | None = None
+
+
+class AdminActionItem(BaseModel):
+    item_key: str
+    kind: str
+    title: str
+    detail: str | None = None
+    tweet_id: str | None = None
+    signal_id: int | None = None
+    trade_id: int | None = None
+    ticker: str | None = None
+    action: str | None = None
+    created_at: datetime | None = None
+    primary: str | None = None
+
+
+class AdminActionDismissRequest(BaseModel):
+    dismissed_by: str = "dashboard"
+
+
 class DailyDigestRead(BaseModel):
     digest_date: str
     status: str

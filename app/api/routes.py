@@ -42,6 +42,10 @@ from app.models.schemas import (
     ParsedSignalRead,
     ParserFeedbackCreate,
     ParserFeedbackRead,
+    AddMissingLegRequest,
+    AddMissingLegResponse,
+    AdminActionDismissRequest,
+    AdminActionItem,
     ReviewQueueItem,
     ReviewQueueLabelCreate,
     ReviewQueueLabelRead,
@@ -50,13 +54,18 @@ from app.models.schemas import (
     PortfolioChartResponse,
     PortfolioChartSummary,
     PortfolioPnlResponse,
+    SignalCorrectRequest,
+    SignalCorrectResponse,
     TradeChartAnnotationRead,
     RobinhoodHoldingRead,
     TradeRead,
+    TradeSignal,
     WatchlistEntryRead,
     TweetRead,
+    IngestedTweet,
     WorkerControlResponse,
 )
+from app.services.admin_hub import dismiss_admin_action, list_admin_actions
 from app.services import portfolio_history
 from app.services.daily_digest import DailyDigestService
 from app.services.pnl_service import PnlService
@@ -817,6 +826,259 @@ def create_router(
             signal.review_reason = signal.review_reason or "trade_header_low_conf"
             db.commit()
         return {"ok": True, "signal_id": signal_id}
+
+    def _manager_by_id(manager_id: str):
+        for manager in orchestrator.managers:
+            if manager.id == manager_id:
+                return manager
+        return orchestrator.managers[0] if orchestrator.managers else None
+
+    def _tweet_row_to_ingested(tweet: Tweet) -> IngestedTweet:
+        return IngestedTweet(
+            tweet_pk=tweet.id,
+            tweet_id=tweet.tweet_id,
+            account=tweet.account,
+            text=tweet.text,
+            posted_at=tweet.posted_at,
+            fetched_at=tweet.fetched_at,
+            is_reply=bool(tweet.is_reply),
+            is_retweet=bool(tweet.is_retweet),
+        )
+
+    @router.post(
+        "/dashboard/signals/{signal_id}/correct",
+        response_model=SignalCorrectResponse,
+    )
+    async def correct_signal_leg(
+        signal_id: int,
+        body: SignalCorrectRequest,
+        manager: str | None = Query(default=None),
+    ) -> SignalCorrectResponse:
+        """Label a leg and optionally place the corrected BUY/SELL now (GTC)."""
+        manager_id = _resolve_manager_id(manager)
+        account_manager = _manager_by_id(manager_id)
+        if account_manager is None:
+            raise HTTPException(status_code=503, detail="no_account_manager")
+
+        with session_factory() as db:
+            signal = db.execute(
+                select(ParsedSignal)
+                .options(selectinload(ParsedSignal.tweet))
+                .where(ParsedSignal.id == signal_id)
+            ).scalar_one_or_none()
+            if signal is None or signal.tweet is None:
+                raise HTTPException(status_code=404, detail="signal_not_found")
+            tweet = signal.tweet
+            tweet_text = tweet.text
+            segment = signal.raw_text or tweet_text
+            ticker = signal.ticker
+            source_tweet_id = signal.source_tweet_id
+            label = TweetLabel(
+                tweet_id=source_tweet_id,
+                ticker=ticker,
+                action=body.action,
+                segment_text=segment,
+                allocation_pct=body.portfolio_allocation_pct,
+                sell_fraction=body.sell_fraction,
+                labeled_by=body.labeled_by,
+            )
+            db.add(label)
+            signal.action = body.action
+            signal.needs_review = False
+            signal.review_reason = None
+            if body.action in {SignalAction.IGNORE, SignalAction.WATCH}:
+                signal.rejection_reason = None
+            db.commit()
+            db.refresh(label)
+            label_id = label.id
+            ingested = _tweet_row_to_ingested(tweet)
+
+        if body.action not in {SignalAction.BUY, SignalAction.SELL} or not body.execute:
+            return SignalCorrectResponse(
+                signal_id=signal_id,
+                tweet_id=source_tweet_id,
+                ticker=ticker,
+                action=body.action,
+                label_id=label_id,
+                executed=False,
+            )
+
+        trade_signal = TradeSignal(
+            source_tweet_id=source_tweet_id,
+            ticker=ticker,
+            action=body.action,
+            confidence=1.0,
+            strength="strong",
+            score=10,
+            raw_text=segment,
+            portfolio_allocation_pct=body.portfolio_allocation_pct,
+            sell_fraction=body.sell_fraction if body.action == SignalAction.SELL else None,
+            sell_sizing_explicit=body.sell_fraction is not None,
+        )
+        result = await account_manager.evaluate_and_execute(
+            trade_signal,
+            ingested,
+            as_of=datetime.now(timezone.utc),
+            reuse_parsed_signal_id=signal_id,
+        )
+        return SignalCorrectResponse(
+            signal_id=signal_id,
+            tweet_id=source_tweet_id,
+            ticker=ticker,
+            action=body.action,
+            label_id=label_id,
+            executed=bool(result.allowed and result.trade_id),
+            trade_id=result.trade_id,
+            rejection_reason=result.rejection_reason,
+        )
+
+    @router.post(
+        "/dashboard/tweets/{tweet_id}/legs",
+        response_model=AddMissingLegResponse,
+    )
+    async def add_missing_leg(
+        tweet_id: str,
+        body: AddMissingLegRequest,
+        manager: str | None = Query(default=None),
+    ) -> AddMissingLegResponse:
+        """Create a missing leg + label, optionally execute now."""
+        manager_id = _resolve_manager_id(manager)
+        account_manager = _manager_by_id(manager_id)
+        if account_manager is None:
+            raise HTTPException(status_code=503, detail="no_account_manager")
+
+        ticker = body.ticker.strip().upper()
+        if not ticker:
+            raise HTTPException(status_code=422, detail="ticker_required")
+        if body.action not in {
+            SignalAction.BUY,
+            SignalAction.SELL,
+            SignalAction.IGNORE,
+            SignalAction.WATCH,
+        }:
+            raise HTTPException(status_code=422, detail="unsupported_action")
+
+        with session_factory() as db:
+            tweet = db.execute(select(Tweet).where(Tweet.tweet_id == tweet_id)).scalar_one_or_none()
+            if tweet is None:
+                raise HTTPException(status_code=404, detail="tweet_not_found")
+            segment = (body.segment_text or "").strip() or f"{body.action.value} ${ticker}"
+            label = TweetLabel(
+                tweet_id=tweet_id,
+                ticker=ticker,
+                action=body.action,
+                segment_text=segment,
+                allocation_pct=body.portfolio_allocation_pct,
+                sell_fraction=body.sell_fraction,
+                labeled_by=body.labeled_by,
+            )
+            db.add(label)
+            signal = ParsedSignal(
+                tweet_pk=tweet.id,
+                source_tweet_id=tweet_id,
+                ticker=ticker,
+                action=body.action,
+                confidence=1.0,
+                strength="strong",
+                score=10,
+                raw_text=segment,
+                needs_review=False,
+                manager_id=manager_id,
+            )
+            db.add(signal)
+            db.commit()
+            db.refresh(label)
+            db.refresh(signal)
+            signal_id = signal.id
+            label_id = label.id
+            ingested = _tweet_row_to_ingested(tweet)
+
+        if body.action not in {SignalAction.BUY, SignalAction.SELL} or not body.execute:
+            return AddMissingLegResponse(
+                signal_id=signal_id,
+                tweet_id=tweet_id,
+                ticker=ticker,
+                action=body.action,
+                label_id=label_id,
+                executed=False,
+            )
+
+        trade_signal = TradeSignal(
+            source_tweet_id=tweet_id,
+            ticker=ticker,
+            action=body.action,
+            confidence=1.0,
+            strength="strong",
+            score=10,
+            raw_text=segment,
+            portfolio_allocation_pct=body.portfolio_allocation_pct,
+            sell_fraction=body.sell_fraction if body.action == SignalAction.SELL else None,
+            sell_sizing_explicit=body.sell_fraction is not None,
+        )
+        result = await account_manager.evaluate_and_execute(
+            trade_signal,
+            ingested,
+            as_of=datetime.now(timezone.utc),
+            reuse_parsed_signal_id=signal_id,
+        )
+        return AddMissingLegResponse(
+            signal_id=signal_id,
+            tweet_id=tweet_id,
+            ticker=ticker,
+            action=body.action,
+            label_id=label_id,
+            executed=bool(result.allowed and result.trade_id),
+            trade_id=result.trade_id,
+            rejection_reason=result.rejection_reason,
+        )
+
+    @router.get("/dashboard/admin-actions", response_model=list[AdminActionItem])
+    async def get_admin_actions(limit: int = Query(default=40, ge=1, le=100)) -> list[AdminActionItem]:
+        snap = None
+        try:
+            session_snap = _session_snapshot()
+            if session_snap is not None:
+                # Prefer live reauth status when present on orchestrator/session.
+                snap = {
+                    "status": getattr(session_snap, "status", None)
+                    or (session_snap.get("status") if isinstance(session_snap, dict) else None),
+                    "prompt_ready": bool(
+                        getattr(session_snap, "prompt_ready", False)
+                        if not isinstance(session_snap, dict)
+                        else session_snap.get("prompt_ready")
+                    ),
+                    "code_needed": bool(
+                        getattr(session_snap, "code_needed", False)
+                        if not isinstance(session_snap, dict)
+                        else session_snap.get("code_needed")
+                    ),
+                }
+        except Exception:
+            snap = None
+        # Also peek dedicated reauth status if available via session manager.
+        if rh_session is not None:
+            try:
+                reauth = rh_session.reauth_snapshot()
+                snap = {
+                    **(snap or {}),
+                    "status": reauth.status,
+                    "prompt_ready": reauth.prompt_ready,
+                    "code_needed": reauth.code_needed,
+                }
+            except Exception:
+                pass
+        with session_factory() as db:
+            return list_admin_actions(db, limit=limit, reauth_snapshot=snap)
+
+    @router.post("/dashboard/admin-actions/{item_key}/dismiss")
+    async def dismiss_admin_hub_item(
+        item_key: str,
+        body: AdminActionDismissRequest | None = None,
+    ) -> dict:
+        dismissed_by = body.dismissed_by if body is not None else "dashboard"
+        with session_factory() as db:
+            dismiss_admin_action(db, item_key, dismissed_by=dismissed_by)
+        return {"ok": True, "item_key": item_key}
 
     @router.post("/parser/feedback", response_model=ParserFeedbackRead)
     async def create_parser_feedback(body: ParserFeedbackCreate) -> ParserFeedbackRead:

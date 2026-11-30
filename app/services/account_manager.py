@@ -4,7 +4,9 @@ import asyncio
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config.account_managers import AccountManagerConfig
@@ -78,6 +80,9 @@ class AccountManager:
         self,
         signal: TradeSignal,
         tweet: IngestedTweet,
+        *,
+        as_of: datetime | None = None,
+        reuse_parsed_signal_id: int | None = None,
     ) -> ManagerExecutionResult:
         if self._paused or not self.config.enabled:
             return ManagerExecutionResult(
@@ -96,6 +101,10 @@ class AccountManager:
             elif signal.action == SignalAction.SELL and signal.ticker:
                 holding = await self._fetch_holding(signal.ticker)
 
+        # Admin correct/add uses wall-clock so GTC can place outside RTH.
+        # Worker path keeps tweet.posted_at so catch-up does not backfill after hours.
+        risk_as_of = as_of if as_of is not None else tweet.posted_at
+
         with self.session_factory() as db:
             risk_result = self.risk_manager.evaluate(
                 signal,
@@ -104,33 +113,55 @@ class AccountManager:
                 cash_available_usd=cash_available_usd,
                 portfolio_value_usd=portfolio_value_usd,
                 holding=holding,
-                # Use the tweet clock so a catch-up fetch at the open does not
-                # trade posts that were published outside the session.
-                as_of=tweet.posted_at,
+                as_of=risk_as_of,
             )
-            parsed_signal = ParsedSignal(
-                tweet_pk=tweet.tweet_pk,
-                source_tweet_id=signal.source_tweet_id,
-                ticker=signal.ticker,
-                action=signal.action,
-                confidence=signal.confidence,
-                strength=signal.strength,
-                score=signal.score,
-                raw_text=signal.raw_text,
-                suggested_trade_usd=signal.suggested_trade_usd,
-                rejection_reason=None if risk_result.allowed else risk_result.reason,
-                watch_conviction=(
-                    signal.watch_conviction.value if signal.watch_conviction is not None else None
-                ),
-                target_portfolio_pct=signal.target_portfolio_pct,
-                needs_review=signal.needs_review,
-                review_reason=signal.review_reason,
-                manager_id=self.id,
-            )
-            db.add(parsed_signal)
-            db.flush()
-            parsed_signal_id = parsed_signal.id
-            db.commit()
+            if reuse_parsed_signal_id is not None:
+                parsed_signal = db.execute(
+                    select(ParsedSignal).where(ParsedSignal.id == reuse_parsed_signal_id)
+                ).scalar_one_or_none()
+                if parsed_signal is None:
+                    return ManagerExecutionResult(
+                        manager_id=self.id,
+                        allowed=False,
+                        rejection_reason="signal_not_found",
+                    )
+                parsed_signal.ticker = signal.ticker
+                parsed_signal.action = signal.action
+                parsed_signal.confidence = signal.confidence
+                parsed_signal.strength = signal.strength
+                parsed_signal.score = signal.score
+                parsed_signal.raw_text = signal.raw_text
+                parsed_signal.suggested_trade_usd = signal.suggested_trade_usd
+                parsed_signal.rejection_reason = None if risk_result.allowed else risk_result.reason
+                parsed_signal.target_portfolio_pct = signal.target_portfolio_pct
+                parsed_signal.needs_review = False
+                parsed_signal.review_reason = None
+                parsed_signal_id = parsed_signal.id
+                db.commit()
+            else:
+                parsed_signal = ParsedSignal(
+                    tweet_pk=tweet.tweet_pk,
+                    source_tweet_id=signal.source_tweet_id,
+                    ticker=signal.ticker,
+                    action=signal.action,
+                    confidence=signal.confidence,
+                    strength=signal.strength,
+                    score=signal.score,
+                    raw_text=signal.raw_text,
+                    suggested_trade_usd=signal.suggested_trade_usd,
+                    rejection_reason=None if risk_result.allowed else risk_result.reason,
+                    watch_conviction=(
+                        signal.watch_conviction.value if signal.watch_conviction is not None else None
+                    ),
+                    target_portfolio_pct=signal.target_portfolio_pct,
+                    needs_review=signal.needs_review,
+                    review_reason=signal.review_reason,
+                    manager_id=self.id,
+                )
+                db.add(parsed_signal)
+                db.flush()
+                parsed_signal_id = parsed_signal.id
+                db.commit()
 
             if not risk_result.allowed:
                 if signal.action not in {SignalAction.IGNORE, SignalAction.WATCH}:
