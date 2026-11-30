@@ -1594,6 +1594,8 @@
       document.getElementById("pauseBtn").disabled = h.worker_paused || !h.worker_running;
       document.getElementById("resumeBtn").disabled = !h.worker_paused;
 
+      maybeResumeRhReauth(h);
+
       renderWatchlist(data.watchlist || []);
       renderDigest(data.daily_digest || null);
       allTickers = data.recognized_tickers || [];
@@ -1799,6 +1801,28 @@
       codeRow.style.display = showCode ? "inline-flex" : "none";
     }
 
+    function applyAwaitingApprovalUi(job) {
+      // Show confirm for any in-flight approval wait. Do not gate on prompt_ready:
+      // older bot processes omit that field, and the confirm endpoint already
+      // returns a clear message if the phone prompt has not been issued yet.
+      const needCode = !!job.code_needed;
+      const needConfirm = !reauthConfirmSent && !needCode;
+      setReauthActions({ showConfirm: needConfirm, showCode: needCode });
+      if (needCode) {
+        setReauthBanner(
+          job.message || `Enter the ${job.challenge_type || "SMS/email"} code from Robinhood.`,
+          "info"
+        );
+      } else if (reauthConfirmSent) {
+        setReauthBanner(job.message || "Approval recorded — finishing login…", "info");
+      } else {
+        setReauthBanner(
+          "Approve in the Robinhood app, then click “I approved on phone”.",
+          "info"
+        );
+      }
+    }
+
     async function pollReauthStatus() {
       const res = await fetch("/robinhood/reauth/status");
       if (!res.ok) throw new Error(`reauth status ${res.status}`);
@@ -1853,41 +1877,32 @@
       }
     }
 
-    async function startRhReauth() {
+    async function watchRhReauth({ startFresh = false } = {}) {
       if (reauthInFlight) return;
       reauthInFlight = true;
-      reauthConfirmSent = false;
       const btn = document.getElementById("reauthBtn");
       btn.disabled = true;
-      setReauthActions();
-      setReauthBanner("Starting Robinhood reauth — watch for the app prompt…", "info");
       try {
-        const start = await fetch("/robinhood/reauth", { method: "POST" });
-        if (!start.ok) {
-          const detail = await start.text();
-          throw new Error(detail || `reauth ${start.status}`);
+        if (startFresh) {
+          reauthConfirmSent = false;
+          setReauthActions();
+          setReauthBanner("Starting Robinhood reauth — watch for the app prompt…", "info");
+          const start = await fetch("/robinhood/reauth", { method: "POST" });
+          if (!start.ok) {
+            const detail = await start.text();
+            throw new Error(detail || `reauth ${start.status}`);
+          }
+          const started = await start.json().catch(() => ({}));
+          if (started.status === "awaiting_approval") {
+            applyAwaitingApprovalUi(started);
+          }
         }
         // Match server reauth timeout (default 420s) plus a small buffer.
         const deadline = Date.now() + 450000;
         while (Date.now() < deadline) {
           const job = await pollReauthStatus();
           if (job.status === "awaiting_approval") {
-            const needConfirm = !!job.prompt_ready && !reauthConfirmSent;
-            const needCode = !!job.code_needed;
-            setReauthActions({ showConfirm: needConfirm, showCode: needCode });
-            if (needCode) {
-              setReauthBanner(
-                job.message || `Enter the ${job.challenge_type || "SMS/email"} code from Robinhood.`,
-                "info"
-              );
-            } else if (needConfirm) {
-              setReauthBanner(
-                "Approve in the Robinhood app, then click “I approved on phone”.",
-                "info"
-              );
-            } else {
-              setReauthBanner(job.message || "Waiting for Robinhood challenge…", "info");
-            }
+            applyAwaitingApprovalUi(job);
           } else if (job.status === "succeeded") {
             setReauthActions();
             setReauthBanner(job.message || "Robinhood auth refreshed.", "ok");
@@ -1911,6 +1926,16 @@
         reauthInFlight = false;
         btn.disabled = false;
       }
+    }
+
+    function startRhReauth() {
+      return watchRhReauth({ startFresh: true });
+    }
+
+    function maybeResumeRhReauth(health) {
+      if (reauthInFlight) return;
+      if (!health || health.robinhood_reauth_status !== "awaiting_approval") return;
+      watchRhReauth({ startFresh: false });
     }
 
     document.getElementById("tweetRange").addEventListener("change", (e) => {
