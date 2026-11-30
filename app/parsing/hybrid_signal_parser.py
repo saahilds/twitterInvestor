@@ -138,8 +138,10 @@ class HybridSignalParser:
             return SignalAction.SELL
         if buy_intent and not sell_intent:
             return SignalAction.BUY
+        # Mixed buy+sell language (e.g. sold QCOM / opened GOOGL): do not
+        # collapse to one shared action — classify per segment instead.
         if sell_intent and buy_intent:
-            return SignalAction.SELL
+            return None
         return None
 
     def _infer_shared_tweet_action(

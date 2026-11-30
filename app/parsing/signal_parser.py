@@ -43,6 +43,7 @@ class RuleBasedSignalParser:
             "add": 3,
             "starter": 3,
             "buy": 3,
+            "open": 3,
             "long": 2,
             "scale in": 2,
             "% port": 4,

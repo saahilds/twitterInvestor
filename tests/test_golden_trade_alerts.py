@@ -50,6 +50,13 @@ $ADEA
  from 5% to 4%
 """
 
+QCOM_GOOGL_ROTATION = """🚨Trade🚨 Hey guys, Sold the 5% position in
+$QCOM
+at $165.30 for an about a 4% loss. Opened a 4% position in
+$GOOGL
+at $277.78 and moved the other 1% to cash. This gives me a tiny bit of cash and lowers my growth exposure. Always happy to add Mags, especially in these markets.
+"""
+
 
 def _by_ticker(signals):
     return {s.ticker: s for s in signals if s.action != SignalAction.IGNORE}
@@ -94,3 +101,13 @@ def test_golden_non_header_weak_trim_stays_ignored() -> None:
     parser = HybridSignalParser(known_tickers=["META"])
     signal = parser.parse("trimmed $META today", source_tweet_id="golden-weak-trim")[0]
     assert signal.action == SignalAction.IGNORE
+
+
+def test_golden_qcom_sell_googl_buy_rotation() -> None:
+    parser = HybridSignalParser(known_tickers=["QCOM", "GOOGL"])
+    by_ticker = _by_ticker(parser.parse(QCOM_GOOGL_ROTATION, source_tweet_id="golden-qcom-googl"))
+    assert set(by_ticker) == {"QCOM", "GOOGL"}
+    assert by_ticker["QCOM"].action == SignalAction.SELL
+    assert by_ticker["QCOM"].sell_fraction == 1.0
+    assert by_ticker["GOOGL"].action == SignalAction.BUY
+    assert by_ticker["GOOGL"].portfolio_allocation_pct == 4.0

@@ -70,6 +70,19 @@ def test_segment_multi_ticker_units() -> None:
     assert tickers == ["INTC", "META", "ADEA"]
 
 
+def test_segment_mid_sentence_opened_after_sold() -> None:
+    text = (
+        "Trade Hey guys, Sold the 5% position in $QCOM at $165.30 for a 4% loss. "
+        "Opened a 4% position in $GOOGL at $277.78."
+    )
+    segments = segment_trade_units(text)
+    by_ticker = {s.ticker: s.local_text.lower() for s in segments}
+    assert set(by_ticker) == {"QCOM", "GOOGL"}
+    assert "sold" in by_ticker["QCOM"]
+    assert "opened" in by_ticker["GOOGL"]
+    assert "sold" not in by_ticker["GOOGL"]
+
+
 def test_infer_from_to_weight_trim() -> None:
     assert infer_sell_fraction("Trimming $ADEA from 5% to 4%") == 0.2
 
