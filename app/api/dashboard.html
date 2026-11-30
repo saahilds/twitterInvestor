@@ -1402,54 +1402,64 @@
       const hub = document.getElementById("adminHub");
       const list = document.getElementById("adminHubList");
       if (!hub || !list) return;
-      const res = await fetch("/dashboard/admin-actions?limit=40");
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const items = await res.json();
-      list.innerHTML = "";
-      if (!items.length) {
-        hub.style.display = "none";
-        return;
-      }
-      hub.style.display = "block";
-      for (const item of items) {
-        const li = document.createElement("li");
-        const primary = item.kind === "rh_reauth"
-          ? `<button type="button" class="hub-reauth">Confirm RH</button>`
-          : (item.tweet_id
-            ? `<button type="button" class="hub-open" data-tweet-id="${esc(item.tweet_id)}">Open tweet</button>`
-            : "");
-        li.innerHTML = `
-          <span class="badge ${item.kind === "trade_failed" ? "failed" : "watch"}">${esc(item.kind)}</span>
-          <span class="hub-title">${esc(item.title)}</span>
-          <span class="hub-detail">${esc(item.detail || "")}</span>
-          ${primary}
-          <button type="button" class="hub-dismiss" data-key="${esc(item.item_key)}">Dismiss</button>`;
-        list.appendChild(li);
-      }
-      list.querySelectorAll(".hub-dismiss").forEach((btn) => {
-        btn.addEventListener("click", async () => {
-          await fetch(`/dashboard/admin-actions/${encodeURIComponent(btn.dataset.key)}/dismiss`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({}),
+      try {
+        const res = await fetch("/dashboard/admin-actions?limit=40");
+        // Soft-fail: a missing/old bot process must not blank the whole dashboard.
+        if (!res.ok) {
+          hub.style.display = "none";
+          list.innerHTML = "";
+          return;
+        }
+        const items = await res.json();
+        list.innerHTML = "";
+        if (!items.length) {
+          hub.style.display = "none";
+          return;
+        }
+        hub.style.display = "block";
+        for (const item of items) {
+          const li = document.createElement("li");
+          const primary = item.kind === "rh_reauth"
+            ? `<button type="button" class="hub-reauth">Confirm RH</button>`
+            : (item.tweet_id
+              ? `<button type="button" class="hub-open" data-tweet-id="${esc(item.tweet_id)}">Open tweet</button>`
+              : "");
+          li.innerHTML = `
+            <span class="badge ${item.kind === "trade_failed" ? "failed" : "watch"}">${esc(item.kind)}</span>
+            <span class="hub-title">${esc(item.title)}</span>
+            <span class="hub-detail">${esc(item.detail || "")}</span>
+            ${primary}
+            <button type="button" class="hub-dismiss" data-key="${esc(item.item_key)}">Dismiss</button>`;
+          list.appendChild(li);
+        }
+        list.querySelectorAll(".hub-dismiss").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            await fetch(`/dashboard/admin-actions/${encodeURIComponent(btn.dataset.key)}/dismiss`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({}),
+            });
+            await loadAdminActions();
           });
-          await loadAdminActions();
         });
-      });
-      list.querySelectorAll(".hub-reauth").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          document.getElementById("reauthBtn")?.scrollIntoView({ behavior: "smooth", block: "center" });
+        list.querySelectorAll(".hub-reauth").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            document.getElementById("reauthBtn")?.scrollIntoView({ behavior: "smooth", block: "center" });
+          });
         });
-      });
-      list.querySelectorAll(".hub-open").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const feed = document.getElementById("tweetFeed");
-          const match = [...feed.querySelectorAll("li")].find((li) =>
-            li.innerHTML.includes(btn.dataset.tweetId) || li.dataset.tweetId === btn.dataset.tweetId
-          );
-          if (match) match.scrollIntoView({ behavior: "smooth", block: "center" });
+        list.querySelectorAll(".hub-open").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const feed = document.getElementById("tweetFeed");
+            const match = [...feed.querySelectorAll("li")].find((li) =>
+              li.innerHTML.includes(btn.dataset.tweetId) || li.dataset.tweetId === btn.dataset.tweetId
+            );
+            if (match) match.scrollIntoView({ behavior: "smooth", block: "center" });
+          });
         });
-      });
+      } catch (_err) {
+        hub.style.display = "none";
+        list.innerHTML = "";
+      }
     }
 
     async function loadReviewQueue() {
