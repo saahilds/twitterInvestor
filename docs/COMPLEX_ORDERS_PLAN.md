@@ -166,10 +166,14 @@ Two distinct tweet moments (do not conflate):
 
 ### Remaining Phase 2 questions
 
-1. **Stop vs stop-limit:** When the tweet only says “stop at $X”, place a **stop-market** or **stop-limit** (and if limit, what offset from stop)?
-2. **Stopped-out with no prior bot stop:** Hub-only, or also place nothing and just label for training?
-3. **Cancel / replace:** If CK moves a stop (“stop raised to $Y”), cancel+replace the resting RH order, or leave the old one?
-4. **Branching:** Start Phase 2 on a new branch after PR #10 merges, or stack on `cursor/complex-orders-paper-2dee` now?
+None — locked 2026-12-02:
+
+| Topic | Decision |
+|---|---|
+| “stop at $X” | **Stop-loss / stop order** (`order_sell_stop_loss`), not stop-limit |
+| Stopped-out w/ no bot stop | **Confirm fill** against RH (order should have executed); hub if cannot confirm |
+| Stop moved / raised | **Cancel + replace** resting RH stop |
+| PR shape | **Stacked PR** on Phase 1 (`cursor/complex-orders-paper-2dee` / #10) |
 
 ---
 
