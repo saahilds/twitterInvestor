@@ -136,19 +136,43 @@ No new push vendor required unless ntfy delivery is insufficient.
 
 ---
 
-## Phase 2 — Stop-loss (after Phase 1)
+## Phase 2 — Stop-loss (after Phase 1 merges + restart)
 
-- `STOP_LOSS` action, paper engine, then gated live.
-- Open stop-specific questions deferred until kickoff (fractional shares, “stopped out” without prior stop, no-header stops, full-position default).
+Two distinct tweet moments (do not conflate):
+
+1. **Place stop** — author sets a stop (“stop loss set at $224.50 on $COHR”). Bot places a Robinhood **stop** order (paper until live gate is on). Size/fraction is parsed here and baked into that order.
+2. **Stopped out** — author reports the stop already filled (“stopped out of $COHR”). Usually **informational**: RH already executed the resting stop. Bot should sync/record fill state for the open stop we placed, not fire a new market sell. If we never placed a stop, surface in admin hub (missing stop / unmatched fill).
+
+### Decisions locked (2026-12-02)
+
+| Topic | Decision |
+|---|---|
+| Primary executable event | **Setup / place-stop** tweets (not “stopped out”) |
+| “Stopped out” tweets | Sync + hub if unmatched; do **not** treat as a fresh sell to place |
+| Size | Parse fraction / % when present; otherwise full remaining position at place-time |
+| Trade header required | **Yes** — almost never act without 🚨Trade🚨 / Trade header |
+| Paper vs live | **Paper until** explicit live setting flip |
+| Broker | Native Robinhood stop-loss order APIs (`robin_stocks` stop helpers) |
+| Dashboard | Wrong / correct **STOP_LOSS** as a leg action; admin hub for low-confidence / unmatched stops |
+
+### Phase 2 build sketch
+
+- New `SignalAction.STOP_LOSS` (or keep action + `order_type=stop` metadata — TBD in impl).
+- Parser: promote `is_stop_loss_setup` from IGNORE → `STOP_LOSS` with ticker + stop price (+ optional fraction).
+- Separate detector for “stopped out” → status sync / hub, not place.
+- Paper broker path records resting stop; live path calls RH stop order with GTC (align with Phase 1 TIF).
+- Dashboard: STOP_LOSS on Wrong / Add leg; admin hub items for needs-review stops + stopped-out without open stop.
+- Setting: `enable_live_stop_orders` (or similar) default false.
+
+### Remaining Phase 2 questions
+
+1. **Stop vs stop-limit:** When the tweet only says “stop at $X”, place a **stop-market** or **stop-limit** (and if limit, what offset from stop)?
+2. **Stopped-out with no prior bot stop:** Hub-only, or also place nothing and just label for training?
+3. **Cancel / replace:** If CK moves a stop (“stop raised to $Y”), cancel+replace the resting RH order, or leave the old one?
+4. **Branching:** Start Phase 2 on a new branch after PR #10 merges, or stack on `cursor/complex-orders-paper-2dee` now?
 
 ---
 
 ## Phase 3 — Inventory-driven next types
 
 Cluster `needs_review` / low confidence / IGNORE trade-like / feedback mismatches, then choose options / stop-limit / etc.
-
----
-
-## Remaining questions
-
-None for Phase 1 kickoff. Revisit stop-loss questions at Phase 2.
