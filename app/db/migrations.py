@@ -175,6 +175,15 @@ def migrate_admin_action_dismissals_table(engine: Engine) -> None:
     AdminActionDismissal.__table__.create(bind=engine)
 
 
+def migrate_open_stop_orders_table(engine: Engine) -> None:
+    inspector = inspect(engine)
+    if "open_stop_orders" in inspector.get_table_names():
+        return
+    from app.models.db_models import OpenStopOrder
+
+    OpenStopOrder.__table__.create(bind=engine)
+
+
 def run_migrations(engine: Engine) -> None:
     migrate_trades_table(engine)
     migrate_parsed_signals_table(engine)
@@ -184,3 +193,4 @@ def run_migrations(engine: Engine) -> None:
     migrate_parsed_signals_needs_review(engine)
     migrate_tweet_labels_table(engine)
     migrate_admin_action_dismissals_table(engine)
+    migrate_open_stop_orders_table(engine)

@@ -305,10 +305,14 @@ class BotOrchestrator:
                     0
                     if s.action == SignalAction.SELL
                     else 1
-                    if s.action == SignalAction.BUY
+                    if s.action == SignalAction.STOP_LOSS
                     else 2
-                    if s.action == SignalAction.WATCH
+                    if s.action == SignalAction.BUY
                     else 3
+                    if s.action == SignalAction.STOPPED_OUT
+                    else 4
+                    if s.action == SignalAction.WATCH
+                    else 5
                 ),
             )
             for signal in ordered:

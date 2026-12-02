@@ -18,7 +18,13 @@ from app.parsing.sell_fraction import (
 from app.parsing.sell_intent import is_affirmative_sell_intent, is_past_sell_context_only
 from app.parsing.signal_parser import RuleBasedSignalParser
 from app.parsing.signal_segments import SignalSegment, segment_trade_units
-from app.parsing.stop_loss_intent import is_stop_loss_setup
+from app.parsing.stop_loss_intent import (
+    extract_stop_price,
+    extract_stop_sell_fraction,
+    is_stop_loss_setup,
+    is_stop_move,
+    is_stopped_out,
+)
 from app.parsing.trade_header import has_trade_header
 
 
@@ -175,7 +181,15 @@ class HybridSignalParser:
         local = segment.local_text
         decision_text = tweet_text or local
         recap_context = full_tweet or decision_text
-        if is_stop_loss_setup(decision_text) or is_options_contract_language(local):
+        stop_signal = self._maybe_stop_signal(
+            segment,
+            source_tweet_id,
+            decision_text=decision_text,
+            force_trade=force_trade,
+        )
+        if stop_signal is not None:
+            return stop_signal
+        if is_options_contract_language(local):
             return self._rules._ignore_signal(
                 local,
                 source_tweet_id,
@@ -333,15 +347,23 @@ class HybridSignalParser:
     ) -> TradeSignal:
         """Under Trade header: structure → verbs → intent → ML; never IGNORE/WATCH.
 
-        Exception: stop-loss setups and options contracts stay IGNORE until those
-        order types are supported (do not buy/sell the underlying by mistake).
+        Exception: options contracts stay IGNORE (do not buy/sell the underlying).
+        Stop setups become STOP_LOSS; stopped-out becomes STOPPED_OUT.
         Past-sale funding cashtags are also IGNORE.
         """
         local = segment.local_text
         # Prefer full-tweet context so multi-ticker tails inherit the governing verb.
         decision_text = tweet_text or local
         recap_context = full_tweet or decision_text
-        if is_stop_loss_setup(decision_text) or is_options_contract_language(local):
+        stop_signal = self._maybe_stop_signal(
+            segment,
+            source_tweet_id,
+            decision_text=decision_text,
+            force_trade=True,
+        )
+        if stop_signal is not None:
+            return stop_signal
+        if is_options_contract_language(local):
             return self._rules._ignore_signal(
                 local,
                 source_tweet_id,
@@ -383,6 +405,65 @@ class HybridSignalParser:
             prediction=prediction,
             needs_review=needs_review,
             review_reason="trade_header_low_conf" if needs_review else None,
+        )
+
+    def _maybe_stop_signal(
+        self,
+        segment: SignalSegment,
+        source_tweet_id: str,
+        *,
+        decision_text: str,
+        force_trade: bool,
+    ) -> TradeSignal | None:
+        # Prefer local segment text for price/fraction; fall back to decision text.
+        local = segment.local_text
+        context = local if (is_stop_loss_setup(local) or is_stopped_out(local)) else decision_text
+
+        if is_stopped_out(context):
+            if not force_trade:
+                return self._rules._ignore_signal(
+                    local,
+                    source_tweet_id,
+                    reason_score=0,
+                    ticker=segment.ticker,
+                )
+            return TradeSignal(
+                source_tweet_id=source_tweet_id,
+                ticker=segment.ticker,
+                action=SignalAction.STOPPED_OUT,
+                confidence=0.9,
+                strength="strong",
+                score=8,
+                raw_text=context,
+                stop_price=extract_stop_price(context),
+                sell_fraction=extract_stop_sell_fraction(context),
+            )
+
+        if not is_stop_loss_setup(context):
+            return None
+
+        if not force_trade:
+            return self._rules._ignore_signal(
+                local,
+                source_tweet_id,
+                reason_score=0,
+                ticker=segment.ticker,
+            )
+
+        stop_price = extract_stop_price(context)
+        return TradeSignal(
+            source_tweet_id=source_tweet_id,
+            ticker=segment.ticker,
+            action=SignalAction.STOP_LOSS,
+            confidence=0.92 if stop_price is not None else 0.7,
+            strength="strong",
+            score=9,
+            raw_text=context,
+            stop_price=stop_price,
+            sell_fraction=extract_stop_sell_fraction(context),
+            stop_replace=is_stop_move(context),
+            needs_review=stop_price is None,
+            review_reason="stop_missing_price" if stop_price is None else None,
         )
 
     def _build_sized_signal(

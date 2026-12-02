@@ -21,14 +21,35 @@ def test_options_contract_language_detected() -> None:
     assert not is_options_contract_language("I put 3% of the port into $UBER.")
 
 
-def test_hybrid_ignores_stop_loss_even_with_trade_header() -> None:
+def test_hybrid_parses_stop_loss_with_trade_header() -> None:
     parser = HybridSignalParser(known_tickers=["COHR"])
     signals = parser.parse(
         "Trade\n\nHey guys\n\n$COHR\n stop loss set at $224.50",
         source_tweet_id="stop-1",
     )
+    by_ticker = {s.ticker: s for s in signals}
+    assert by_ticker["COHR"].action == SignalAction.STOP_LOSS
+    assert by_ticker["COHR"].stop_price == 224.50
+
+
+def test_hybrid_ignores_stop_loss_without_trade_header() -> None:
+    parser = HybridSignalParser(known_tickers=["COHR"])
+    signals = parser.parse(
+        "$COHR stop loss set at $224.50",
+        source_tweet_id="stop-nohdr",
+    )
     assert signals
     assert all(s.action == SignalAction.IGNORE for s in signals)
+
+
+def test_hybrid_parses_stopped_out_with_trade_header() -> None:
+    parser = HybridSignalParser(known_tickers=["COHR"])
+    signals = parser.parse(
+        "Trade\n\nStopped out of $COHR here.",
+        source_tweet_id="stopped-1",
+    )
+    by_ticker = {s.ticker: s for s in signals}
+    assert by_ticker["COHR"].action == SignalAction.STOPPED_OUT
 
 
 def test_hybrid_ignores_options_buys_and_sells_live() -> None:

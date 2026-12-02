@@ -99,7 +99,11 @@ def list_admin_actions(
                 ticker=signal.ticker,
                 action=signal.action.value,
                 created_at=signal.created_at,
-                primary="Fix leg",
+                primary=(
+                    "Confirm fill"
+                    if signal.review_reason == "stopped_out_unmatched"
+                    else "Fix leg"
+                ),
             )
         )
 

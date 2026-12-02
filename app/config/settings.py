@@ -100,6 +100,8 @@ class Settings(BaseSettings):
     order_time_in_force: Literal["gtc", "gfd"] = "gtc"
     # Allow Robinhood to fill outside regular hours when the session is open.
     order_extended_hours: bool = True
+    # Phase 2: paper stops by default; flip true only after you validate fills.
+    enable_live_stop_orders: bool = False
     trading_window_enabled: bool = True
     us_symbols_only: bool = True
     max_trades_per_ticker_per_day: int = 1

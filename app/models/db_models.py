@@ -18,6 +18,8 @@ class SignalAction(str, enum.Enum):
     SELL = "SELL"
     WATCH = "WATCH"
     IGNORE = "IGNORE"
+    STOP_LOSS = "STOP_LOSS"
+    STOPPED_OUT = "STOPPED_OUT"
 
 
 class Tweet(Base):
@@ -155,6 +157,27 @@ class AdminActionDismissal(Base):
     item_key: Mapped[str] = mapped_column(String(128), unique=True, index=True)
     dismissed_by: Mapped[str] = mapped_column(String(64), default="dashboard")
     dismissed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)
+
+
+class OpenStopOrder(Base):
+    """Resting stop-loss orders placed for CK positions (paper or live)."""
+
+    __tablename__ = "open_stop_orders"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    manager_id: Mapped[str] = mapped_column(String(32), index=True, default="individual")
+    ticker: Mapped[str] = mapped_column(String(16), index=True)
+    stop_price: Mapped[float] = mapped_column(Float)
+    quantity: Mapped[float | None] = mapped_column(Float, nullable=True)
+    sell_fraction: Mapped[float | None] = mapped_column(Float, nullable=True)
+    broker_order_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    status: Mapped[str] = mapped_column(String(32), index=True, default="open")
+    simulation: Mapped[bool] = mapped_column(Boolean, default=True)
+    source_tweet_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    parsed_signal_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    replaced_by_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)
 
 
 class ParserFeedback(Base):

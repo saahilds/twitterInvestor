@@ -492,6 +492,99 @@ class RobinhoodBroker:
             return response
         return {"response": response}
 
+    async def sell_stop_loss(
+        self,
+        ticker: str,
+        quantity: float,
+        stop_price: float,
+    ) -> BrokerOrderResult:
+        """Place a native Robinhood sell stop-loss (GTC)."""
+        if not self.settings.live_trading_enabled or not getattr(
+            self.settings, "enable_live_stop_orders", False
+        ):
+            return enrich_broker_order_result(
+                BrokerOrderResult(
+                    status="simulated",
+                    order_id=f"sim-stop-{uuid.uuid4().hex[:12]}",
+                    simulation=True,
+                    quantity=quantity,
+                    order_type="stop_loss",
+                    limit_price=stop_price,
+                    account_number=self._account_number,
+                    raw_response={
+                        "order_type": "stop_loss",
+                        "ticker": ticker,
+                        "quantity": quantity,
+                        "stop_price": stop_price,
+                    },
+                ),
+                order_execution_mode="stop_loss",
+            )
+
+        if rh is None:
+            return BrokerOrderResult(
+                status="failed",
+                simulation=False,
+                error_message="robin_stocks_unavailable",
+            )
+
+        login_error = await asyncio.to_thread(self._ensure_live_session)
+        if login_error:
+            return BrokerOrderResult(
+                status="failed",
+                simulation=False,
+                error_message=login_error,
+            )
+
+        try:
+            response = await asyncio.to_thread(
+                rh.orders.order_sell_stop_loss,
+                symbol=ticker.upper(),
+                quantity=quantity,
+                stopPrice=rh.stocks.round_price(stop_price),
+                account_number=self._account_number,
+                timeInForce=self._time_in_force(),
+                extendedHours=self._extended_hours(),
+            )
+        except Exception as exc:  # pragma: no cover - broker/network
+            return BrokerOrderResult(
+                status="failed",
+                simulation=False,
+                error_message=str(exc)[:200],
+            )
+
+        order_id = None
+        if isinstance(response, dict):
+            order_id = response.get("id")
+        elif isinstance(response, list) and response and isinstance(response[0], dict):
+            order_id = response[0].get("id")
+            response = response[0]
+
+        return enrich_broker_order_result(
+            BrokerOrderResult(
+                status="submitted",
+                order_id=order_id,
+                simulation=False,
+                quantity=quantity,
+                order_type="stop_loss",
+                limit_price=stop_price,
+                account_number=self._account_number,
+                raw_response=response if isinstance(response, dict) else {"response": response},
+            ),
+            order_execution_mode="stop_loss",
+        )
+
+    async def cancel_order(self, order_id: str) -> bool:
+        if not order_id or rh is None:
+            return False
+        if order_id.startswith("sim-"):
+            return True
+        try:
+            await asyncio.to_thread(rh.orders.cancel_stock_order, order_id)
+            return True
+        except Exception:
+            return False
+
     def _time_in_force(self) -> str:
         value = str(getattr(self.settings, "order_time_in_force", "gtc") or "gtc").lower()
         return value if value in {"gtc", "gfd"} else "gtc"

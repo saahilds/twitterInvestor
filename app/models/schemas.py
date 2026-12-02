@@ -33,6 +33,8 @@ class TradeSignal(BaseModel):
     sell_fraction: float | None = None
     target_portfolio_pct: float | None = None
     sell_sizing_explicit: bool = False
+    stop_price: float | None = None
+    stop_replace: bool = False
     buy_conviction: BuyConviction | None = None
     watch_conviction: WatchConviction | None = None
     needs_review: bool = False
@@ -248,6 +250,7 @@ class SignalCorrectRequest(BaseModel):
     force: bool = False
     portfolio_allocation_pct: float | None = None
     sell_fraction: float | None = None
+    stop_price: float | None = None
     labeled_by: str = "dashboard"
 
 
@@ -269,6 +272,7 @@ class AddMissingLegRequest(BaseModel):
     force: bool = False
     portfolio_allocation_pct: float | None = None
     sell_fraction: float | None = None
+    stop_price: float | None = None
     segment_text: str | None = None
     labeled_by: str = "dashboard"
 

@@ -772,6 +772,8 @@ def create_router(
         if body.action not in {
             SignalAction.BUY,
             SignalAction.SELL,
+            SignalAction.STOP_LOSS,
+            SignalAction.STOPPED_OUT,
             SignalAction.IGNORE,
             SignalAction.WATCH,
         }:
@@ -888,7 +890,11 @@ def create_router(
             signal.review_reason = None
             if body.action in {SignalAction.IGNORE, SignalAction.WATCH}:
                 signal.rejection_reason = None
-            if body.execute and body.action in {SignalAction.BUY, SignalAction.SELL} and not body.force:
+            if (
+                body.execute
+                and body.action in {SignalAction.BUY, SignalAction.SELL}
+                and not body.force
+            ):
                 existing_live = db.execute(
                     select(Trade)
                     .where(Trade.parsed_signal_id == signal_id)
@@ -907,7 +913,13 @@ def create_router(
             label_id = label.id
             ingested = _tweet_row_to_ingested(tweet)
 
-        if body.action not in {SignalAction.BUY, SignalAction.SELL} or not body.execute:
+        executable = {
+            SignalAction.BUY,
+            SignalAction.SELL,
+            SignalAction.STOP_LOSS,
+            SignalAction.STOPPED_OUT,
+        }
+        if body.action not in executable or not body.execute:
             return SignalCorrectResponse(
                 signal_id=signal_id,
                 tweet_id=source_tweet_id,
@@ -928,6 +940,8 @@ def create_router(
             portfolio_allocation_pct=body.portfolio_allocation_pct,
             sell_fraction=body.sell_fraction if body.action == SignalAction.SELL else None,
             sell_sizing_explicit=body.sell_fraction is not None,
+            stop_price=body.stop_price,
+            stop_replace=body.action == SignalAction.STOP_LOSS,
         )
         result = await account_manager.evaluate_and_execute(
             trade_signal,
@@ -968,6 +982,8 @@ def create_router(
         if body.action not in {
             SignalAction.BUY,
             SignalAction.SELL,
+            SignalAction.STOP_LOSS,
+            SignalAction.STOPPED_OUT,
             SignalAction.IGNORE,
             SignalAction.WATCH,
         }:
@@ -1008,7 +1024,13 @@ def create_router(
             label_id = label.id
             ingested = _tweet_row_to_ingested(tweet)
 
-        if body.action not in {SignalAction.BUY, SignalAction.SELL} or not body.execute:
+        executable = {
+            SignalAction.BUY,
+            SignalAction.SELL,
+            SignalAction.STOP_LOSS,
+            SignalAction.STOPPED_OUT,
+        }
+        if body.action not in executable or not body.execute:
             return AddMissingLegResponse(
                 signal_id=signal_id,
                 tweet_id=tweet_id,
@@ -1029,6 +1051,8 @@ def create_router(
             portfolio_allocation_pct=body.portfolio_allocation_pct,
             sell_fraction=body.sell_fraction if body.action == SignalAction.SELL else None,
             sell_sizing_explicit=body.sell_fraction is not None,
+            stop_price=body.stop_price,
+            stop_replace=body.action == SignalAction.STOP_LOSS,
         )
         result = await account_manager.evaluate_and_execute(
             trade_signal,

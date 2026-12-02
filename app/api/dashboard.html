@@ -1317,7 +1317,11 @@
 
     function signalBadge(action, ticker, rejection) {
       if (!action) return "";
-      const cls = action === "BUY" ? "buy" : action === "SELL" ? "sell" : action === "WATCH" ? "watch" : "ignore";
+      const cls = action === "BUY" ? "buy"
+        : action === "SELL" ? "sell"
+        : action === "STOP_LOSS" || action === "STOPPED_OUT" ? "watch"
+        : action === "WATCH" ? "watch"
+        : "ignore";
       const label = ticker ? `${action} ${ticker}` : action;
       let html = `<span class="badge ${cls}">${esc(label)}</span>`;
       if (rejection) html += `<span class="badge ignore" title="${esc(rejection)}">rejected</span>`;
@@ -1346,7 +1350,11 @@
     }
 
     async function submitLegLabel(signalId, action, force = false) {
-      const payload = { action, execute: action === "BUY" || action === "SELL", force };
+      const payload = {
+        action,
+        execute: action === "BUY" || action === "SELL" || action === "STOP_LOSS",
+        force,
+      };
       if (!force && action === "BUY") {
         const pct = window.prompt("Buy allocation % of sleeve (blank = default sizing):", "");
         if (pct != null && pct.trim()) payload.portfolio_allocation_pct = Number(pct);
@@ -1354,6 +1362,10 @@
       if (!force && action === "SELL") {
         const frac = window.prompt("Sell fraction of position (1 = full, blank = full):", "1");
         if (frac != null && frac.trim()) payload.sell_fraction = Number(frac);
+      }
+      if (!force && action === "STOP_LOSS") {
+        const px = window.prompt("Stop price:", "");
+        if (px != null && px.trim()) payload.stop_price = Number(px);
       }
       const res = await fetch(`/dashboard/signals/${signalId}/correct`, {
         method: "POST",
@@ -1832,6 +1844,7 @@
               feedbackHtml = `<span class="leg-label-actions" data-signal-id="${leg.signal_id}">
                 <button type="button" data-action="BUY">Wrong: BUY</button>
                 <button type="button" data-action="SELL">Wrong: SELL</button>
+                <button type="button" data-action="STOP_LOSS">Wrong: STOP</button>
                 <button type="button" data-action="IGNORE">Wrong: IGNORE</button>
               </span>`;
             }
@@ -1846,6 +1859,7 @@
             <select name="action">
               <option value="BUY">BUY</option>
               <option value="SELL">SELL</option>
+              <option value="STOP_LOSS">STOP</option>
               <option value="IGNORE">IGNORE</option>
             </select>
             <input name="pct" placeholder="% or frac" size="6" />
