@@ -50,6 +50,7 @@ class RuleBasedSignalParser:
             "port in": 3,
             "upsize": 3,
             "swapped for": 3,
+            "swapped that for": 3,
             "swapped into": 3,
             "swap for": 3,
         }
@@ -59,6 +60,9 @@ class RuleBasedSignalParser:
             "sell": 3,
             "close": 4,
             "taking profit": 2,
+            "taking the l": 4,
+            "took the l": 4,
+            "take the l": 4,
             "reduce": 2,
             "downsize": 3,
         }

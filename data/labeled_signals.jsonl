@@ -114,3 +114,7 @@
 {"text": "Opened a 4% position in $GOOGL at $277.78 and moved the other 1% to cash.", "action": "BUY", "source": "curated"}
 {"text": "Sold the 5% position in $QCOM", "action": "SELL", "source": "curated"}
 {"text": "Opened a 4% position in $GOOGL", "action": "BUY", "source": "curated"}
+{"text": "Trade\n\nHey guys,\n\nSold \n$SNDK\n for 10% gains here at $94.20.\n\nWill possibly look to throw this into \n$AMAT\n, but looking for volatility to settle here and see how real this pump is.", "action": "SELL", "source": "reviewed"}
+{"text": "Trade\n\nHey guys,\n\nSold \n$SNDK\n for 10% gains here at $94.20.\n\nWill possibly look to throw this into \n$AMAT\n, but looking for volatility to settle here and see how real this pump is.", "action": "IGNORE", "source": "reviewed"}
+{"text": "Taking the L on $ALAB at $200.50.", "action": "SELL", "source": "reviewed"}
+{"text": "Swapped that for 3% in $SMTC at $104.00.", "action": "BUY", "source": "reviewed"}

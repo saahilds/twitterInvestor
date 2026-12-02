@@ -36,6 +36,14 @@ def test_accepts_buy_even_if_price_reaction_also_mentioned() -> None:
 
 def test_accepts_swapped_for_as_buy() -> None:
     assert is_affirmative_buy_intent("Swapped for 5% $COHR at $223.58")
+    assert is_affirmative_buy_intent("Swapped that for 3% in $SMTC at $104.00.")
+
+
+def test_rejects_hours_after_we_buy_recap() -> None:
+    assert not is_affirmative_buy_intent(
+        "$ALAB might’ve been the unluckiest trade ever with Murphy saying that "
+        "a few hours after we buy."
+    )
 
 
 def test_accepts_put_pct_into_as_buy() -> None:

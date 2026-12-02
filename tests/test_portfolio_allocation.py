@@ -17,3 +17,8 @@ def test_infer_starting_position_allocation() -> None:
 def test_infer_adding_decimal_port() -> None:
     assert infer_portfolio_allocation_pct("Adding 2.1% port in $INTC") == 2.1
     assert infer_portfolio_allocation_pct("Also adding 3.8% port in $META") == 3.8
+
+
+def test_infer_swapped_for_pct_in_ticker() -> None:
+    assert infer_portfolio_allocation_pct("Swapped that for 3% in $SMTC at $104.00.") == 3.0
+    assert infer_portfolio_allocation_pct("Put 2% into $COHR at $200.") == 2.0

@@ -69,6 +69,9 @@ _AFFIRMATIVE_SELL = (
     r"\bclos(?:ed|es|ing)\b",
     r"\btaking profit\b",
     r"\btake profit\b",
+    # Loss-taking slang: "Taking the L on $ALAB".
+    r"\btak(?:e|ing|es|en)\s+the\s+l\b",
+    r"\btook\s+the\s+l\b",
     word_family_regex("reduce"),
     r"\bended up trimming\b",
     r"\bfreeing up some cash\b",

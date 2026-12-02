@@ -20,6 +20,7 @@ _ACTION_BOUNDARY = re.compile(
     r"closing|closed|close\b|"
     r"entered|entering|opened|opening|"
     r"taking profit|took (?:a |the )?position|starter|"
+    r"tak(?:e|ing|es)\s+the\s+l|took\s+the\s+l|"
     r"scaling|scale in|reducing|reduced|reduce\b|"
     r"swapped|swapping|swap\b|upsizing|upsized|upsize\b"
     r")"

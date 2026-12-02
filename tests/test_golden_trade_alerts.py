@@ -57,6 +57,22 @@ $GOOGL
 at $277.78 and moved the other 1% to cash. This gives me a tiny bit of cash and lowers my growth exposure. Always happy to add Mags, especially in these markets.
 """
 
+ALAB_SMTC_TAKING_THE_L = """Trade
+
+Hey guys,
+
+Taking the L on 
+$ALAB
+ at $200.50. 
+Swapped that for 3% in 
+$SMTC
+ at $104.00.
+
+
+$ALAB
+ might’ve been the unluckiest trade ever with Murphy saying that a few hours after we buy.
+"""
+
 
 def _by_ticker(signals):
     return {s.ticker: s for s in signals if s.action != SignalAction.IGNORE}
@@ -111,3 +127,17 @@ def test_golden_qcom_sell_googl_buy_rotation() -> None:
     assert by_ticker["QCOM"].sell_fraction == 1.0
     assert by_ticker["GOOGL"].action == SignalAction.BUY
     assert by_ticker["GOOGL"].portfolio_allocation_pct == 4.0
+
+
+def test_golden_taking_the_l_alab_sell_smtc_buy() -> None:
+    assert is_affirmative_sell_intent(ALAB_SMTC_TAKING_THE_L)
+    assert is_affirmative_buy_intent(ALAB_SMTC_TAKING_THE_L)
+    parser = HybridSignalParser(known_tickers=["ALAB", "SMTC"])
+    by_ticker = _by_ticker(
+        parser.parse(ALAB_SMTC_TAKING_THE_L, source_tweet_id="golden-alab-smtc")
+    )
+    assert set(by_ticker) == {"ALAB", "SMTC"}
+    assert by_ticker["ALAB"].action == SignalAction.SELL
+    assert by_ticker["ALAB"].sell_fraction == 1.0
+    assert by_ticker["SMTC"].action == SignalAction.BUY
+    assert by_ticker["SMTC"].portfolio_allocation_pct == 3.0

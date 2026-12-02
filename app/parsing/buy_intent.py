@@ -42,6 +42,9 @@ _BUY_PAST_ENTRY_RECAP = (
     r"\bentry at\b",
     r"\bour (?:entry|buy) at\b",
     r"\bmy (?:entry|buy) at\b",
+    # Recap after a loss: "...a few hours after we buy."
+    r"\bafter (?:i|we) (?:buy|bought|add|added)\b",
+    r"\bhours after (?:i|we) (?:buy|bought|add|added)\b",
 )
 
 # Conditional / future / temptation — not an executed buy alert.
@@ -86,8 +89,10 @@ _AFFIRMATIVE_BUY = (
     r"\bgot back into\b",
     r"\bhad to take a position\b",
     word_family_regex("upsize"),
-    r"\bswapped (?:for|into)\b",
-    r"\bswap(?:ping)? (?:for|into)\b",
+    r"\bswapped (?:that |it |them )?(?:for|into)\b",
+    r"\bswap(?:ping)? (?:that |it |them )?(?:for|into)\b",
+    r"\bswapped .{0,24}?\bfor\b",
+    r"\bswap(?:ping)? .{0,24}?\bfor\b",
     # Equity sizing verb — must not be confused with options \"puts\".
     r"\bput(?:ting)? \d+(?:\.\d+)?%?(?:\s+port)?\s+into\b",
     r"\bput(?:ting)? \d+(?:\.\d+)?% (?:port )?in(?:to)?\b",
