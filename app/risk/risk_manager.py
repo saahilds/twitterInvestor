@@ -75,6 +75,7 @@ class RiskManager:
         portfolio_value_usd: float | None = None,
         holding: BrokerHolding | None = None,
         as_of: datetime | None = None,
+        admin_override: bool = False,
     ) -> RiskCheckResult:
         if signal.action == SignalAction.IGNORE:
             return RiskCheckResult(allowed=False, reason="parser_action_ignore")
@@ -176,51 +177,60 @@ class RiskManager:
             if normalized_trade <= 0 or normalized_trade < min_notional:
                 return RiskCheckResult(allowed=False, reason="insufficient_cash")
 
-        if self._tweet_already_traded(
-            signal.source_tweet_id,
-            db,
-            manager_id=manager_id,
-            ticker=ticker,
-        ):
-            return RiskCheckResult(allowed=False, reason=f"duplicate_tweet:{signal.source_tweet_id}:{ticker}")
-
-        if self._daily_ticker_limit_reached(ticker, db, manager_id=manager_id):
-            return RiskCheckResult(allowed=False, reason=f"daily_limit:{ticker}")
-
-        now = datetime.now(timezone.utc)
-
-        cooldown_cutoff = now - timedelta(seconds=self.config.cooldown_seconds)
-        recent_trade = db.execute(
-            select(Trade)
-            .where(
-                and_(
-                    Trade.ticker == ticker,
-                    Trade.manager_id == manager_id,
-                    Trade.created_at >= cooldown_cutoff,
+        # Dashboard correct/add-leg is an intentional operator action; skip
+        # idempotency guards that would block re-placing a failed/misparsed leg.
+        if not admin_override:
+            if self._tweet_already_traded(
+                signal.source_tweet_id,
+                db,
+                manager_id=manager_id,
+                ticker=ticker,
+            ):
+                return RiskCheckResult(
+                    allowed=False,
+                    reason=f"duplicate_tweet:{signal.source_tweet_id}:{ticker}",
                 )
-            )
-            .order_by(Trade.created_at.desc())
-            .limit(1)
-        ).scalar_one_or_none()
-        if recent_trade is not None:
-            return RiskCheckResult(allowed=False, reason=f"cooldown_active:{ticker}")
 
-        duplicate_cutoff = now - timedelta(seconds=self.config.duplicate_window_seconds)
-        duplicate_signal = db.execute(
-            select(ParsedSignal)
-            .where(
-                and_(
-                    ParsedSignal.ticker == ticker,
-                    ParsedSignal.action == signal.action,
-                    ParsedSignal.manager_id == manager_id,
-                    ParsedSignal.created_at >= duplicate_cutoff,
+            if self._daily_ticker_limit_reached(ticker, db, manager_id=manager_id):
+                return RiskCheckResult(allowed=False, reason=f"daily_limit:{ticker}")
+
+            now = datetime.now(timezone.utc)
+
+            cooldown_cutoff = now - timedelta(seconds=self.config.cooldown_seconds)
+            recent_trade = db.execute(
+                select(Trade)
+                .where(
+                    and_(
+                        Trade.ticker == ticker,
+                        Trade.manager_id == manager_id,
+                        Trade.created_at >= cooldown_cutoff,
+                    )
                 )
-            )
-            .order_by(ParsedSignal.created_at.desc())
-            .limit(1)
-        ).scalar_one_or_none()
-        if duplicate_signal is not None:
-            return RiskCheckResult(allowed=False, reason=f"duplicate_signal:{ticker}:{signal.action.value}")
+                .order_by(Trade.created_at.desc())
+                .limit(1)
+            ).scalar_one_or_none()
+            if recent_trade is not None:
+                return RiskCheckResult(allowed=False, reason=f"cooldown_active:{ticker}")
+
+            duplicate_cutoff = now - timedelta(seconds=self.config.duplicate_window_seconds)
+            duplicate_signal = db.execute(
+                select(ParsedSignal)
+                .where(
+                    and_(
+                        ParsedSignal.ticker == ticker,
+                        ParsedSignal.action == signal.action,
+                        ParsedSignal.manager_id == manager_id,
+                        ParsedSignal.created_at >= duplicate_cutoff,
+                    )
+                )
+                .order_by(ParsedSignal.created_at.desc())
+                .limit(1)
+            ).scalar_one_or_none()
+            if duplicate_signal is not None:
+                return RiskCheckResult(
+                    allowed=False,
+                    reason=f"duplicate_signal:{ticker}:{signal.action.value}",
+                )
 
         if signal.action == SignalAction.SELL:
             pct = int(round((sell_fraction or 0) * 100))

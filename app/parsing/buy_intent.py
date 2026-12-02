@@ -76,7 +76,6 @@ _AFFIRMATIVE_BUY = (
     r"\bopened (?:a )?position\b",
     word_family_regex("add"),
     word_family_regex("buy"),
-    word_family_regex("open"),
     r"\bstarter\b",
     r"\bscaling in\b",
     r"\bscale in\b",

@@ -83,6 +83,7 @@ class AccountManager:
         *,
         as_of: datetime | None = None,
         reuse_parsed_signal_id: int | None = None,
+        admin_override: bool = False,
     ) -> ManagerExecutionResult:
         if self._paused or not self.config.enabled:
             return ManagerExecutionResult(
@@ -114,6 +115,7 @@ class AccountManager:
                 portfolio_value_usd=portfolio_value_usd,
                 holding=holding,
                 as_of=risk_as_of,
+                admin_override=admin_override,
             )
             if reuse_parsed_signal_id is not None:
                 parsed_signal = db.execute(

@@ -244,6 +244,8 @@ class ReviewQueueLabelRead(BaseModel):
 class SignalCorrectRequest(BaseModel):
     action: SignalAction
     execute: bool = True
+    # Required to place again when a non-failed live trade already exists.
+    force: bool = False
     portfolio_allocation_pct: float | None = None
     sell_fraction: float | None = None
     labeled_by: str = "dashboard"
@@ -264,6 +266,7 @@ class AddMissingLegRequest(BaseModel):
     ticker: str
     action: SignalAction
     execute: bool = True
+    force: bool = False
     portfolio_allocation_pct: float | None = None
     sell_fraction: float | None = None
     segment_text: str | None = None

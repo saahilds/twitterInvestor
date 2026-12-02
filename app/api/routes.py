@@ -888,6 +888,20 @@ def create_router(
             signal.review_reason = None
             if body.action in {SignalAction.IGNORE, SignalAction.WATCH}:
                 signal.rejection_reason = None
+            if body.execute and body.action in {SignalAction.BUY, SignalAction.SELL} and not body.force:
+                existing_live = db.execute(
+                    select(Trade)
+                    .where(Trade.parsed_signal_id == signal_id)
+                    .where(Trade.simulation.is_(False))
+                    .where(Trade.status.notin_(["failed", "cancelled", "canceled"]))
+                    .order_by(Trade.created_at.desc())
+                    .limit(1)
+                ).scalar_one_or_none()
+                if existing_live is not None:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="already_traded_use_force",
+                    )
             db.commit()
             db.refresh(label)
             label_id = label.id
@@ -920,6 +934,7 @@ def create_router(
             ingested,
             as_of=datetime.now(timezone.utc),
             reuse_parsed_signal_id=signal_id,
+            admin_override=True,
         )
         return SignalCorrectResponse(
             signal_id=signal_id,
@@ -1020,6 +1035,7 @@ def create_router(
             ingested,
             as_of=datetime.now(timezone.utc),
             reuse_parsed_signal_id=signal_id,
+            admin_override=True,
         )
         return AddMissingLegResponse(
             signal_id=signal_id,
@@ -1035,38 +1051,16 @@ def create_router(
     @router.get("/dashboard/admin-actions", response_model=list[AdminActionItem])
     async def get_admin_actions(limit: int = Query(default=40, ge=1, le=100)) -> list[AdminActionItem]:
         snap = None
-        try:
-            session_snap = _session_snapshot()
-            if session_snap is not None:
-                # Prefer live reauth status when present on orchestrator/session.
-                snap = {
-                    "status": getattr(session_snap, "status", None)
-                    or (session_snap.get("status") if isinstance(session_snap, dict) else None),
-                    "prompt_ready": bool(
-                        getattr(session_snap, "prompt_ready", False)
-                        if not isinstance(session_snap, dict)
-                        else session_snap.get("prompt_ready")
-                    ),
-                    "code_needed": bool(
-                        getattr(session_snap, "code_needed", False)
-                        if not isinstance(session_snap, dict)
-                        else session_snap.get("code_needed")
-                    ),
-                }
-        except Exception:
-            snap = None
-        # Also peek dedicated reauth status if available via session manager.
         if rh_session is not None:
             try:
                 reauth = rh_session.reauth_snapshot()
                 snap = {
-                    **(snap or {}),
                     "status": reauth.status,
                     "prompt_ready": reauth.prompt_ready,
                     "code_needed": reauth.code_needed,
                 }
             except Exception:
-                pass
+                snap = None
         with session_factory() as db:
             return list_admin_actions(db, limit=limit, reauth_snapshot=snap)
 

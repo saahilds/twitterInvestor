@@ -28,17 +28,21 @@ def list_admin_actions(
 
     if reauth_snapshot:
         status = str(reauth_snapshot.get("status") or "")
-        if status in {"awaiting_approval", "awaiting_code", "running"} or reauth_snapshot.get(
-            "prompt_ready"
-        ) or reauth_snapshot.get("code_needed"):
+        # Only active reauth jobs — ignore stale prompt/code flags while idle.
+        if status in {"awaiting_approval", "awaiting_code", "running"}:
             key = "rh_reauth"
             if key not in dismissed:
+                detail = status
+                if reauth_snapshot.get("code_needed"):
+                    detail = f"{status}; code needed"
+                elif reauth_snapshot.get("prompt_ready"):
+                    detail = f"{status}; approve on phone"
                 items.append(
                     AdminActionItem(
                         item_key=key,
                         kind="rh_reauth",
                         title="Robinhood reauth needed",
-                        detail=status or "confirm approval or submit code",
+                        detail=detail,
                         primary="Confirm RH",
                         created_at=datetime.now(timezone.utc),
                     )
@@ -116,17 +120,17 @@ def list_admin_actions(
         if len(legs) < 2:
             continue
         bad = []
+        any_success = False
         for leg in legs:
             trades = list(leg.trades or [])
+            if any(t.status not in {"failed", "cancelled", "canceled"} for t in trades):
+                any_success = True
             if any(t.status == "failed" for t in trades):
                 bad.append(f"{leg.action.value} {leg.ticker} failed")
             elif leg.rejection_reason:
                 bad.append(f"{leg.action.value} {leg.ticker} rejected")
-            elif not trades and leg.action in {SignalAction.BUY, SignalAction.SELL}:
-                # Parsed but never traded — possible missing execution.
-                if leg.rejection_reason is None and (leg.confidence or 0) >= 0.5:
-                    bad.append(f"{leg.action.value} {leg.ticker} not traded")
-        if not bad:
+        # Only flag partial multi-legs when at least one leg traded and another failed/rejected.
+        if not bad or not any_success:
             continue
         key = f"multi_leg_partial:{tweet.tweet_id}"
         if key in dismissed:

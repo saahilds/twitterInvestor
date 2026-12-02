@@ -1345,13 +1345,13 @@
       await loadTweets();
     }
 
-    async function submitLegLabel(signalId, action) {
-      const payload = { action, execute: action === "BUY" || action === "SELL" };
-      if (action === "BUY") {
+    async function submitLegLabel(signalId, action, force = false) {
+      const payload = { action, execute: action === "BUY" || action === "SELL", force };
+      if (!force && action === "BUY") {
         const pct = window.prompt("Buy allocation % of sleeve (blank = default sizing):", "");
         if (pct != null && pct.trim()) payload.portfolio_allocation_pct = Number(pct);
       }
-      if (action === "SELL") {
+      if (!force && action === "SELL") {
         const frac = window.prompt("Sell fraction of position (1 = full, blank = full):", "1");
         if (frac != null && frac.trim()) payload.sell_fraction = Number(frac);
       }
@@ -1360,6 +1360,13 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
+      if (res.status === 409) {
+        if (window.confirm("A live order already exists for this leg. Place another anyway?")) {
+          return submitLegLabel(signalId, action, true);
+        }
+        await loadTweets();
+        return;
+      }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const body = await res.json();
       if (body.rejection_reason) {
