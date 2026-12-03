@@ -33,7 +33,10 @@ from app.execution.robinhood_device_approval import (
 from app.execution.robinhood_token_refresh import (
     RobinhoodRefreshError,
     is_placeholder_session,
+    is_usable_oauth_pickle,
     load_pickle_session,
+    promote_pickle_to_last_good,
+    recover_pickle_from_last_good,
     refresh_session_from_pickle,
     restore_session_from_pickle,
     save_device_token_placeholder,
@@ -279,20 +282,25 @@ class RobinhoodSessionManager:
 
             # No usable OAuth session: never auto-trigger device approval.
             # Placeholder pickles only preserve device_token for explicit reauth.
+            # If a mid-reauth crash left a placeholder, recover last_good first
+            # (OAuth restore only — no password / device-approval traffic).
             if not force:
                 session_data = load_pickle_session()
                 if session_data is None or is_placeholder_session(session_data):
-                    self._state.last_error = "robinhood_login_required"
-                    self.logger.warning(
-                        "robinhood_login_skipped_no_usable_session",
-                        extra={
-                            "event_type": "robinhood_auth",
-                            "placeholder": bool(
-                                session_data and is_placeholder_session(session_data)
-                            ),
-                        },
-                    )
-                    return "robinhood_login_required"
+                    if recover_pickle_from_last_good():
+                        session_data = load_pickle_session()
+                    if session_data is None or is_placeholder_session(session_data):
+                        self._state.last_error = "robinhood_login_required"
+                        self.logger.warning(
+                            "robinhood_login_skipped_no_usable_session",
+                            extra={
+                                "event_type": "robinhood_auth",
+                                "placeholder": bool(
+                                    session_data and is_placeholder_session(session_data)
+                                ),
+                            },
+                        )
+                        return "robinhood_login_required"
 
             if not force and self._state.logged_in:
                 if self._session_recently_validated(now) or self._validate_existing_session(now):
@@ -313,6 +321,10 @@ class RobinhoodSessionManager:
             return self._record_login_failure(error or "robinhood_login_failed", finished)
 
     def _run_reauth_job(self) -> None:
+        # Snapshot last-good *before* swapping to a device-token placeholder so a
+        # crash mid-reauth can still silent-restore on the next boot.
+        if is_usable_oauth_pickle():
+            promote_pickle_to_last_good()
         backup = self._backup_and_clear_pickle()
         # Keep a stable device_token so RH doesn't treat every reauth as a new device.
         self._seed_device_token_pickle(sources=[backup, self._stale_pickle_path()])
@@ -341,8 +353,8 @@ class RobinhoodSessionManager:
                 self._reauth.message = (
                     f"No approval within {timeout}s. Open the Robinhood app and try again."
                 )
-            # User may still approve late; keep the prior session if it was usable.
-            self._restore_pickle_backup(backup)
+            # Prefer prior OAuth tokens over leaving a placeholder on disk.
+            self._restore_after_failed_reauth(backup)
             self.logger.warning(
                 "robinhood_reauth_timeout",
                 extra={"event_type": "robinhood_auth", "timeout_seconds": timeout},
@@ -356,6 +368,7 @@ class RobinhoodSessionManager:
                 self._reauth.finished_at = datetime.now(timezone.utc)
                 self._reauth.error = None
                 self._reauth.message = "Robinhood auth refreshed."
+            promote_pickle_to_last_good()
             if backup is not None and backup.exists():
                 try:
                     backup.unlink()
@@ -380,19 +393,25 @@ class RobinhoodSessionManager:
                 )
             else:
                 self._reauth.message = f"Reauth failed: {error_s}"
-        # Rate-limit / verification failures mean the old pickle was already dead;
-        # restoring it only restarts the 429 loop.
-        if error_s in {"robinhood_rate_limited", "robinhood_verification_required"}:
-            if backup is not None and backup.exists():
-                try:
-                    backup.unlink()
-                except OSError:
-                    pass
-        else:
-            self._restore_pickle_backup(backup)
+        # Always try to put usable OAuth tokens back. Silent refresh (not password
+        # login) is what uses them later — restoring does not resume get_prompts_status.
+        self._restore_after_failed_reauth(backup)
         self.logger.warning(
             "robinhood_reauth_failed",
             extra={"event_type": "robinhood_auth", "error": error_s},
+        )
+
+    def _restore_after_failed_reauth(self, backup: Path | None) -> None:
+        """Put a usable OAuth pickle back after a failed/interrupted reauth."""
+        self._restore_pickle_backup(backup)
+        if is_usable_oauth_pickle():
+            promote_pickle_to_last_good()
+            return
+        if recover_pickle_from_last_good():
+            return
+        self.logger.warning(
+            "robinhood_reauth_no_oauth_pickle_restored",
+            extra={"event_type": "robinhood_auth"},
         )
 
     def _backup_and_clear_pickle(self) -> Path | None:
@@ -514,6 +533,7 @@ class RobinhoodSessionManager:
         self._state.blocked_until = 0.0
         record_successful_auth()
         clear_session_alert()
+        promote_pickle_to_last_good()
         self.logger.info(
             "robinhood_login_success",
             extra={"event_type": "robinhood_auth"},

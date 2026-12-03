@@ -181,9 +181,16 @@ async def lifespan(_: FastAPI):
                 from app.execution.robinhood_token_refresh import (
                     is_placeholder_session,
                     load_pickle_session,
+                    promote_pickle_to_last_good,
+                    recover_pickle_from_last_good,
                 )
 
+                # Mid-reauth crash can leave a device-token placeholder. Recover
+                # last_good OAuth tokens first (no password / device approval).
                 session_data = load_pickle_session()
+                if session_data is None or is_placeholder_session(session_data):
+                    if recover_pickle_from_last_good():
+                        session_data = load_pickle_session()
                 if session_data is None or is_placeholder_session(session_data):
                     logger.warning(
                         "robinhood_startup_skip_no_usable_session",
@@ -195,6 +202,8 @@ async def lifespan(_: FastAPI):
                         },
                     )
                     continue
+                # Seed durable last_good so future placeholder crashes can recover.
+                promote_pickle_to_last_good()
                 # Bound startup so a rate-limited device-approval poll cannot
                 # hold /health offline for the full reauth timeout.
                 try:
