@@ -116,8 +116,8 @@ def test_refresh_session_from_pickle_rotates_tokens(tmp_path: Path) -> None:
                 "refresh_token": "new-refresh",
             },
         ),
-        patch("robin_stocks.helper.set_login_state"),
-        patch("robin_stocks.helper.update_session"),
+        patch("robin_stocks.robinhood.helper.set_login_state"),
+        patch("robin_stocks.robinhood.helper.update_session"),
     ):
         tokens = refresh.refresh_session_from_pickle(path)
 
