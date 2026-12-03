@@ -22,9 +22,10 @@ What finally worked: **skip status poll**, operator **confirm-approval** (and SM
 | --- | --- |
 | Worker / silent `ensure_session` | Pickle restore → OAuth refresh only. Never password + device approval. |
 | Placeholder pickle | `__placeholder__` + `placeholder: true` preserves `device_token`; skipped by refresh and startup login. |
+| `robinhood.pickle.last_good` | Durable copy of the last usable OAuth pickle. Promoted on login/refresh success; recovered on startup / silent ensure when the live file is a placeholder (e.g. mid-reauth crash). Still no password login. |
 | `invalid_grant` | Demote pickle to device-token placeholder; no multi-hour backoff (only 429 gets the long block). |
-| Startup | Skips boot login when there is no usable (non-placeholder) pickle. |
-| Reauth (dashboard / `POST /robinhood/reauth`) | Password login with device approval; seeds `device_token` from live/stale pickle first. |
+| Startup | Recovers `last_good` if needed, then skips boot login when there is still no usable pickle. |
+| Reauth (dashboard / `POST /robinhood/reauth`) | Password login with device approval; seeds `device_token` from live/stale pickle first; promotes `last_good` before swapping to placeholder; restores usable OAuth tokens on failure. |
 | Approval | Default `ROBINHOOD_REAUTH_SKIP_STATUS_POLL=true` — wait for operator confirm instead of polling `get_prompts_status`. |
 | SMS / email | `POST /robinhood/reauth/submit-code` while status is `awaiting_approval`. |
 | Health / status | `/health` and `/robinhood/reauth/status` expose `prompt_ready`, `code_needed`, `challenge_type`. |

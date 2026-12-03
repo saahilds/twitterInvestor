@@ -96,6 +96,13 @@ class Settings(BaseSettings):
     enable_live_trading: bool = False
     broker_backend: Literal["robinhood", "mock"] = "robinhood"
     order_execution_mode: Literal["limit_at_ask", "fractional_market"] = "limit_at_ask"
+    # Preferred TIF for whole-share orders. Fractional qty always forces gfd
+    # (Robinhood rejects GTC on fractional equity orders).
+    order_time_in_force: Literal["gtc", "gfd"] = "gtc"
+    # Allow Robinhood to fill outside regular hours when the session is open.
+    order_extended_hours: bool = True
+    # Phase 2: paper stops by default; flip true only after you validate fills.
+    enable_live_stop_orders: bool = False
     trading_window_enabled: bool = True
     us_symbols_only: bool = True
     max_trades_per_ticker_per_day: int = 1
@@ -136,6 +143,8 @@ class Settings(BaseSettings):
 
     alert_webhook_url: str | None = None
     alert_enabled: bool = True
+    # Deep link included in ntfy bodies (Tailscale / LAN dashboard).
+    alert_dashboard_url: str = "http://100.125.147.2:8000/dashboard"
     alert_on_live_trades: bool = True
     alert_on_rejected_signals: bool = False
     alert_rejected_reasons: Annotated[list[str], NoDecode] = Field(

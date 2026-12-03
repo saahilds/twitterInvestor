@@ -7,8 +7,10 @@ from dataclasses import dataclass
 _CASHTAG = re.compile(r"\$([A-Za-z]{1,5}(?:\.[A-Za-z])?)\b")
 
 # Start of a new trade action — used to split multi-ticker tweets.
+# Match at line starts *or* after sentence punctuation so
+# "Sold $QCOM…. Opened $GOOGL…" splits mid-paragraph.
 _ACTION_BOUNDARY = re.compile(
-    r"(?i)(?:^|\n)\s*(?:"
+    r"(?i)(?:^|(?<=\n)|(?<=[.!?]\s)|(?<=[.!?]\n))\s*(?:"
     r"also\s+)?"
     r"(?:"
     r"adding|added|add\b|buying|bought|buy\b|"
@@ -18,6 +20,7 @@ _ACTION_BOUNDARY = re.compile(
     r"closing|closed|close\b|"
     r"entered|entering|opened|opening|"
     r"taking profit|took (?:a |the )?position|starter|"
+    r"tak(?:e|ing|es)\s+the\s+l|took\s+the\s+l|"
     r"scaling|scale in|reducing|reduced|reduce\b|"
     r"swapped|swapping|swap\b|upsizing|upsized|upsize\b"
     r")"

@@ -8,13 +8,17 @@ typically last several days; refresh tokens last longer and rotate on use.
 
 from __future__ import annotations
 
+import logging
 import pickle
+import shutil
 from pathlib import Path
 from typing import Any
 
 import requests
 
-from app.execution.robinhood_auth_age import pickle_path
+from app.execution.robinhood_auth_age import last_good_pickle_path, pickle_path
+
+logger = logging.getLogger("trading_bot")
 
 ROBINHOOD_CLIENT_ID = "c82SH0WZOsabOXGP2sxqcj34FxkvfnWRZBKlBjFS"
 OAUTH_TOKEN_URL = "https://api.robinhood.com/oauth2/token/"
@@ -102,6 +106,86 @@ def demote_pickle_to_device_placeholder(path: Path | None = None) -> bool:
         return True
     save_device_token_placeholder(str(data["device_token"]), path)
     return True
+
+
+def _raw_pickle_dict(path: Path) -> dict[str, Any] | None:
+    if not path.is_file():
+        return None
+    try:
+        with path.open("rb") as handle:
+            raw = pickle.load(handle)
+    except (OSError, pickle.UnpicklingError, EOFError):
+        return None
+    return raw if isinstance(raw, dict) else None
+
+
+def is_usable_oauth_pickle(path: Path | None = None) -> bool:
+    """True when ``path`` has real access+refresh tokens (not a device placeholder)."""
+    target = path or pickle_path()
+    data = load_pickle_session(target)
+    if data is not None and not is_placeholder_session(data):
+        return True
+    raw = _raw_pickle_dict(target)
+    return bool(raw) and not is_placeholder_session(raw)
+
+
+def promote_pickle_to_last_good(source: Path | None = None) -> bool:
+    """Copy a usable OAuth pickle to ``robinhood.pickle.last_good``."""
+    src = source or pickle_path()
+    if not is_usable_oauth_pickle(src):
+        return False
+    dest = last_good_pickle_path()
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(str(src), str(dest))
+    except OSError as exc:
+        logger.warning(
+            "robinhood_last_good_promote_failed",
+            extra={"event_type": "robinhood_auth", "error": str(exc)},
+        )
+        return False
+    logger.info("robinhood_last_good_promoted", extra={"event_type": "robinhood_auth"})
+    return True
+
+
+def recover_pickle_from_last_good(*, live_path: Path | None = None) -> bool:
+    """If the live pickle is missing/placeholder, restore from last_good.
+
+    Silent only: never triggers password login or device approval. Returns True
+    when the live pickle is usable afterward (already was, or recovered).
+    """
+    live = live_path or pickle_path()
+    if is_usable_oauth_pickle(live):
+        return True
+
+    last_good = last_good_pickle_path()
+    if not is_usable_oauth_pickle(last_good):
+        return False
+
+    try:
+        live.parent.mkdir(parents=True, exist_ok=True)
+        if live.exists():
+            # Keep device-token placeholder aside; last_good is the OAuth session.
+            aside = live.with_suffix(live.suffix + ".placeholder.bak")
+            try:
+                if aside.exists():
+                    aside.unlink()
+                shutil.move(str(live), str(aside))
+            except OSError:
+                live.unlink()
+        shutil.copy2(str(last_good), str(live))
+    except OSError as exc:
+        logger.warning(
+            "robinhood_last_good_recover_failed",
+            extra={"event_type": "robinhood_auth", "error": str(exc)},
+        )
+        return False
+
+    logger.info(
+        "robinhood_session_recovered_from_last_good",
+        extra={"event_type": "robinhood_auth"},
+    )
+    return is_usable_oauth_pickle(live)
 
 
 def exchange_refresh_token(

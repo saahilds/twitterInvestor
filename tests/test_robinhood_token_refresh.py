@@ -127,3 +127,47 @@ def test_refresh_session_from_pickle_rotates_tokens(tmp_path: Path) -> None:
     assert loaded["access_token"] == "new-access"
     assert loaded["refresh_token"] == "new-refresh"
     assert loaded["device_token"] == "device-1"
+
+
+def test_promote_and_recover_last_good_pickle(tmp_path: Path, monkeypatch) -> None:
+    live = tmp_path / "robinhood.pickle"
+    last_good = tmp_path / "robinhood.pickle.last_good"
+    monkeypatch.setattr("app.execution.robinhood_token_refresh.pickle_path", lambda: live)
+    monkeypatch.setattr(
+        "app.execution.robinhood_token_refresh.last_good_pickle_path",
+        lambda: last_good,
+    )
+
+    refresh.save_pickle_session(
+        {
+            "token_type": "Bearer",
+            "access_token": "good-access",
+            "refresh_token": "good-refresh",
+            "device_token": "device-1",
+        },
+        live,
+    )
+    assert refresh.promote_pickle_to_last_good(live) is True
+    assert last_good.is_file()
+
+    refresh.save_device_token_placeholder("device-1", live)
+    assert refresh.is_placeholder_session(refresh.load_pickle_session(live))
+    assert refresh.recover_pickle_from_last_good(live_path=live) is True
+    recovered = refresh.load_pickle_session(live)
+    assert recovered is not None
+    assert refresh.is_placeholder_session(recovered) is False
+    assert recovered["access_token"] == "good-access"
+    assert recovered["refresh_token"] == "good-refresh"
+
+
+def test_recover_last_good_noop_when_missing(tmp_path: Path, monkeypatch) -> None:
+    live = tmp_path / "robinhood.pickle"
+    last_good = tmp_path / "robinhood.pickle.last_good"
+    monkeypatch.setattr("app.execution.robinhood_token_refresh.pickle_path", lambda: live)
+    monkeypatch.setattr(
+        "app.execution.robinhood_token_refresh.last_good_pickle_path",
+        lambda: last_good,
+    )
+    refresh.save_device_token_placeholder("device-only", live)
+    assert refresh.recover_pickle_from_last_good(live_path=live) is False
+    assert refresh.is_placeholder_session(refresh.load_pickle_session(live))

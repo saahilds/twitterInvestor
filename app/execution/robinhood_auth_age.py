@@ -9,6 +9,7 @@ from typing import Any, Literal
 AuthStatus = Literal["ok", "warn", "critical", "unknown", "missing"]
 
 PICKLE_NAME = "robinhood.pickle"
+LAST_GOOD_PICKLE_NAME = "robinhood.pickle.last_good"
 META_NAME = "robinhood_auth_meta.json"
 
 
@@ -18,6 +19,11 @@ def tokens_dir() -> Path:
 
 def pickle_path() -> Path:
     return tokens_dir() / PICKLE_NAME
+
+
+def last_good_pickle_path() -> Path:
+    """Durable copy of the last known-good OAuth pickle (survives mid-reauth crashes)."""
+    return tokens_dir() / LAST_GOOD_PICKLE_NAME
 
 
 def meta_path() -> Path:

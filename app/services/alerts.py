@@ -18,6 +18,10 @@ _NTFY_PRIORITY = {
     "robinhood_auth_age": "4",
     "robinhood_logged_out": "4",
     "x_feed_recovered": "3",
+    "live_order_submitted": "4",
+    "trade_failed": "5",
+    "multi_leg_partial_failure": "5",
+    "admin_action_needed": "4",
 }
 
 
@@ -34,6 +38,7 @@ class AlertService:
         rejected_reasons: list[str] | None = None,
         on_worker_errors: bool = True,
         cooldown_seconds: int = 60,
+        dashboard_url: str | None = None,
         logger: logging.Logger | None = None,
     ) -> None:
         self.webhook_url = (webhook_url or "").strip() or None
@@ -43,6 +48,7 @@ class AlertService:
         self.rejected_reasons = [r.strip().lower() for r in (rejected_reasons or []) if r.strip()]
         self.on_worker_errors = on_worker_errors
         self.cooldown_seconds = max(0, cooldown_seconds)
+        self.dashboard_url = (dashboard_url or "").strip() or None
         self.logger = logger or logging.getLogger(__name__)
         self._last_sent: dict[str, float] = {}
 
@@ -90,6 +96,15 @@ class AlertService:
                 bits.append(f"{field}={payload[field]}")
         if "text" in payload and payload["text"]:
             bits.append(str(payload["text"])[:240])
+        if self.dashboard_url and event_type in {
+            "live_order_submitted",
+            "trade_failed",
+            "multi_leg_partial_failure",
+            "admin_action_needed",
+            "robinhood_logged_out",
+            "robinhood_auth_failed",
+        }:
+            bits.append(f"dashboard={self.dashboard_url}")
         return " ".join(bits)
 
     def _post(self, text: str, payload: dict[str, Any], event_type: str) -> bool:

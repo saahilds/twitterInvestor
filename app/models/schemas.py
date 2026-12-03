@@ -33,6 +33,8 @@ class TradeSignal(BaseModel):
     sell_fraction: float | None = None
     target_portfolio_pct: float | None = None
     sell_sizing_explicit: bool = False
+    stop_price: float | None = None
+    stop_replace: bool = False
     buy_conviction: BuyConviction | None = None
     watch_conviction: WatchConviction | None = None
     needs_review: bool = False
@@ -166,6 +168,21 @@ class RobinhoodReauthCodeRequest(BaseModel):
     code: str
 
 
+class DashboardSignalLegRead(BaseModel):
+    """One parsed leg on a tweet card (multi-leg alerts show several)."""
+
+    signal_id: int
+    action: str
+    ticker: str | None = None
+    confidence: float | None = None
+    rejection_reason: str | None = None
+    buy_conviction: str | None = None
+    traded: bool = False
+    trade_status: str | None = None
+    trade_amount_usd: float | None = None
+    label_action: str | None = None
+
+
 class DashboardTweetRead(TweetRead):
     signal_action: str | None = None
     signal_ticker: str | None = None
@@ -176,6 +193,7 @@ class DashboardTweetRead(TweetRead):
     trade_status: str | None = None
     trade_amount_usd: float | None = None
     feedback_correct_action: str | None = None
+    signals: list[DashboardSignalLegRead] = Field(default_factory=list)
 
 
 class ParserFeedbackCreate(BaseModel):
@@ -223,6 +241,69 @@ class ReviewQueueLabelRead(BaseModel):
     action: SignalAction
     needs_review: bool
     label_id: int
+
+
+class SignalCorrectRequest(BaseModel):
+    action: SignalAction
+    execute: bool = True
+    # Required to place again when a non-failed live trade already exists.
+    force: bool = False
+    portfolio_allocation_pct: float | None = None
+    sell_fraction: float | None = None
+    stop_price: float | None = None
+    labeled_by: str = "dashboard"
+
+
+class SignalCorrectResponse(BaseModel):
+    signal_id: int
+    tweet_id: str
+    ticker: str | None
+    action: SignalAction
+    label_id: int
+    executed: bool = False
+    trade_id: int | None = None
+    rejection_reason: str | None = None
+
+
+class AddMissingLegRequest(BaseModel):
+    ticker: str
+    action: SignalAction
+    execute: bool = True
+    force: bool = False
+    portfolio_allocation_pct: float | None = None
+    sell_fraction: float | None = None
+    stop_price: float | None = None
+    segment_text: str | None = None
+    labeled_by: str = "dashboard"
+
+
+class AddMissingLegResponse(BaseModel):
+    signal_id: int
+    tweet_id: str
+    ticker: str
+    action: SignalAction
+    label_id: int
+    executed: bool = False
+    trade_id: int | None = None
+    rejection_reason: str | None = None
+
+
+class AdminActionItem(BaseModel):
+    item_key: str
+    kind: str
+    title: str
+    detail: str | None = None
+    tweet_id: str | None = None
+    signal_id: int | None = None
+    trade_id: int | None = None
+    ticker: str | None = None
+    action: str | None = None
+    created_at: datetime | None = None
+    primary: str | None = None
+
+
+class AdminActionDismissRequest(BaseModel):
+    dismissed_by: str = "dashboard"
 
 
 class DailyDigestRead(BaseModel):

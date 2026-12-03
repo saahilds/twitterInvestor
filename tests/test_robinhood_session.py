@@ -239,6 +239,10 @@ def test_ensure_session_skips_placeholder_without_cooldown() -> None:
             return_value=placeholder,
         ),
         patch(
+            "app.execution.robinhood_session.recover_pickle_from_last_good",
+            return_value=False,
+        ),
+        patch(
             "app.execution.robinhood_session.refresh_session_from_pickle",
         ) as refresh_mock,
     ):
@@ -250,6 +254,58 @@ def test_ensure_session_skips_placeholder_without_cooldown() -> None:
     snap = manager.snapshot()
     assert snap.logged_in is False
     assert snap.retry_in_seconds == 0
+
+
+def test_ensure_session_recovers_last_good_then_refreshes() -> None:
+    settings = Settings(robinhood_username="user", robinhood_password="pass")
+    with patch("app.execution.robinhood_session.seed_auth_meta_from_pickle_mtime"):
+        manager = RobinhoodSessionManager(settings=settings, logger=logging.getLogger("test"))
+
+    placeholder = {
+        "token_type": "Bearer",
+        "access_token": "__placeholder__",
+        "refresh_token": "__placeholder__",
+        "device_token": "device-1",
+        "placeholder": True,
+    }
+    good = {
+        "token_type": "Bearer",
+        "access_token": "access",
+        "refresh_token": "refresh",
+        "device_token": "device-1",
+    }
+    loads = {"n": 0}
+
+    def load_side_effect(*_args, **_kwargs):
+        loads["n"] += 1
+        return placeholder if loads["n"] == 1 else good
+
+    with (
+        patch("app.execution.robinhood_session.rh") as rh_mock,
+        patch("app.execution.robinhood_session.read_login_block", return_value=(None, None)),
+        patch(
+            "app.execution.robinhood_session.load_pickle_session",
+            side_effect=load_side_effect,
+        ),
+        patch(
+            "app.execution.robinhood_session.recover_pickle_from_last_good",
+            return_value=True,
+        ) as recover_mock,
+        patch(
+            "app.execution.robinhood_session.restore_session_from_pickle",
+            return_value=good,
+        ),
+        patch.object(manager, "_validate_existing_session", return_value=True),
+        patch("app.execution.robinhood_session.promote_pickle_to_last_good", return_value=True),
+        patch("app.execution.robinhood_session.record_successful_auth"),
+        patch("app.execution.robinhood_session.clear_session_alert"),
+    ):
+        error = manager.ensure_session()
+
+    assert error is None
+    recover_mock.assert_called_once()
+    rh_mock.login.assert_not_called()
+    assert manager.snapshot().logged_in is True
 
 
 def test_seed_device_token_pickle_from_stale(tmp_path, monkeypatch) -> None:

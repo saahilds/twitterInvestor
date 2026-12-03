@@ -61,6 +61,14 @@ def extract_error_message(raw_response: dict[str, Any] | None) -> str | None:
             value = source.get(key)
             if isinstance(value, str) and value.strip():
                 return value.strip()
+        # Robinhood often returns {"non_field_errors": ["Invalid time in force..."]}
+        non_field = source.get("non_field_errors")
+        if isinstance(non_field, list):
+            for item in non_field:
+                if isinstance(item, str) and item.strip():
+                    return item.strip()
+        elif isinstance(non_field, str) and non_field.strip():
+            return non_field.strip()
     return None
 
 

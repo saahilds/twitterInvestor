@@ -42,6 +42,7 @@ alert_service = AlertService(
     rejected_reasons=settings.alert_rejected_reasons,
     on_worker_errors=settings.alert_on_worker_errors,
     cooldown_seconds=settings.alert_cooldown_seconds,
+    dashboard_url=settings.alert_dashboard_url,
     logger=logger,
 )
 digest_service = DailyDigestService(SessionLocal)
@@ -73,6 +74,7 @@ risk_config = RiskConfig(
     cooldown_seconds=settings.cooldown_seconds,
     duplicate_window_seconds=settings.duplicate_window_seconds,
     trading_window_enabled=settings.trading_window_enabled,
+    order_extended_hours=settings.order_extended_hours,
     us_symbols_only=settings.us_symbols_only,
     max_trades_per_ticker_per_day=settings.max_trades_per_ticker_per_day,
     daily_limit_counts_simulation=settings.daily_limit_counts_simulation,
@@ -179,9 +181,16 @@ async def lifespan(_: FastAPI):
                 from app.execution.robinhood_token_refresh import (
                     is_placeholder_session,
                     load_pickle_session,
+                    promote_pickle_to_last_good,
+                    recover_pickle_from_last_good,
                 )
 
+                # Mid-reauth crash can leave a device-token placeholder. Recover
+                # last_good OAuth tokens first (no password / device approval).
                 session_data = load_pickle_session()
+                if session_data is None or is_placeholder_session(session_data):
+                    if recover_pickle_from_last_good():
+                        session_data = load_pickle_session()
                 if session_data is None or is_placeholder_session(session_data):
                     logger.warning(
                         "robinhood_startup_skip_no_usable_session",
@@ -193,6 +202,8 @@ async def lifespan(_: FastAPI):
                         },
                     )
                     continue
+                # Seed durable last_good so future placeholder crashes can recover.
+                promote_pickle_to_last_good()
                 # Bound startup so a rate-limited device-approval poll cannot
                 # hold /health offline for the full reauth timeout.
                 try:

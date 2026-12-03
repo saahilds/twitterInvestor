@@ -44,6 +44,7 @@ def _build_risk_config(settings) -> RiskConfig:
         cooldown_seconds=settings.cooldown_seconds,
         duplicate_window_seconds=settings.duplicate_window_seconds,
         trading_window_enabled=settings.trading_window_enabled,
+        order_extended_hours=getattr(settings, "order_extended_hours", True),
         us_symbols_only=settings.us_symbols_only,
         max_trades_per_ticker_per_day=settings.max_trades_per_ticker_per_day,
         daily_limit_counts_simulation=settings.daily_limit_counts_simulation,

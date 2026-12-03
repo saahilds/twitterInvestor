@@ -21,6 +21,7 @@ from app.execution.holdings import (
 from app.execution.order_details import enrich_broker_order_result
 from app.execution.robinhood_session import RobinhoodSessionManager
 from app.models.schemas import BrokerOrderResult
+from app.risk.market_hours import is_within_regular_market_hours
 
 try:
     from robin_stocks import robinhood as rh
@@ -403,8 +404,8 @@ class RobinhoodBroker:
             quantity=quantity,
             limitPrice=limit_price,
             account_number=self._account_number,
-            timeInForce="gfd",
-            extendedHours=False,
+            timeInForce=self._time_in_force(quantity=quantity),
+            extendedHours=self._extended_hours(),
         )
 
         order_id = None
@@ -471,11 +472,12 @@ class RobinhoodBroker:
         raise ValueError(f"ask_price_unavailable:{symbol}")
 
     def _submit_buy_order(self, ticker: str, amount_usd: float) -> dict:
+        # Dollar buys are always fractional-capable; Robinhood rejects GTC on them.
         response = rh.orders.order_buy_fractional_by_price(
             symbol=ticker,
             amountInDollars=amount_usd,
             account_number=self._account_number,
-            timeInForce="gfd",
+            timeInForce=self._time_in_force(quantity=0.5),
         )
         if isinstance(response, dict):
             return response
@@ -486,8 +488,126 @@ class RobinhoodBroker:
             symbol=ticker,
             quantity=quantity,
             account_number=self._account_number,
-            timeInForce="gfd",
+            timeInForce=self._time_in_force(quantity=quantity),
         )
         if isinstance(response, dict):
             return response
         return {"response": response}
+
+    async def sell_stop_loss(
+        self,
+        ticker: str,
+        quantity: float,
+        stop_price: float,
+    ) -> BrokerOrderResult:
+        """Place a native Robinhood sell stop-loss (GTC)."""
+        if not self.settings.live_trading_enabled or not getattr(
+            self.settings, "enable_live_stop_orders", False
+        ):
+            return enrich_broker_order_result(
+                BrokerOrderResult(
+                    status="simulated",
+                    order_id=f"sim-stop-{uuid.uuid4().hex[:12]}",
+                    simulation=True,
+                    quantity=quantity,
+                    order_type="stop_loss",
+                    limit_price=stop_price,
+                    account_number=self._account_number,
+                    raw_response={
+                        "order_type": "stop_loss",
+                        "ticker": ticker,
+                        "quantity": quantity,
+                        "stop_price": stop_price,
+                    },
+                ),
+                order_execution_mode="stop_loss",
+            )
+
+        if rh is None:
+            return BrokerOrderResult(
+                status="failed",
+                simulation=False,
+                error_message="robin_stocks_unavailable",
+            )
+
+        login_error = await asyncio.to_thread(self._ensure_live_session)
+        if login_error:
+            return BrokerOrderResult(
+                status="failed",
+                simulation=False,
+                error_message=login_error,
+            )
+
+        try:
+            response = await asyncio.to_thread(
+                rh.orders.order_sell_stop_loss,
+                symbol=ticker.upper(),
+                quantity=quantity,
+                stopPrice=rh.stocks.round_price(stop_price),
+                account_number=self._account_number,
+                timeInForce=self._time_in_force(quantity=quantity),
+                extendedHours=self._extended_hours(),
+            )
+        except Exception as exc:  # pragma: no cover - broker/network
+            return BrokerOrderResult(
+                status="failed",
+                simulation=False,
+                error_message=str(exc)[:200],
+            )
+
+        order_id = None
+        if isinstance(response, dict):
+            order_id = response.get("id")
+        elif isinstance(response, list) and response and isinstance(response[0], dict):
+            order_id = response[0].get("id")
+            response = response[0]
+
+        return enrich_broker_order_result(
+            BrokerOrderResult(
+                status="submitted",
+                order_id=order_id,
+                simulation=False,
+                quantity=quantity,
+                order_type="stop_loss",
+                limit_price=stop_price,
+                account_number=self._account_number,
+                raw_response=response if isinstance(response, dict) else {"response": response},
+            ),
+            order_execution_mode="stop_loss",
+        )
+
+    async def cancel_order(self, order_id: str) -> bool:
+        if not order_id or rh is None:
+            return False
+        if order_id.startswith("sim-"):
+            return True
+        try:
+            await asyncio.to_thread(rh.orders.cancel_stock_order, order_id)
+            return True
+        except Exception:
+            return False
+
+    def _time_in_force(self, *, quantity: float | None = None) -> str:
+        """Return Robinhood time-in-force.
+
+        Fractional equity orders are rejected with
+        ``Invalid time in force for fractional order`` when sent as GTC, so any
+        non-whole quantity forces ``gfd`` regardless of the configured default.
+        """
+        value = str(getattr(self.settings, "order_time_in_force", "gtc") or "gtc").lower()
+        if value not in {"gtc", "gfd"}:
+            value = "gtc"
+        if quantity is not None and not float(quantity).is_integer():
+            return "gfd"
+        return value
+
+    def _extended_hours(self) -> bool:
+        """Whether to submit with Robinhood extendedHours=true.
+
+        During regular hours Robinhood rejects ``extendedHours=true`` with
+        ``Extended hours and market hours mismatch.`` Only request extended
+        hours when the setting allows it *and* we are outside RTH.
+        """
+        if not bool(getattr(self.settings, "order_extended_hours", True)):
+            return False
+        return not is_within_regular_market_hours()

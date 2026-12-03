@@ -80,3 +80,9 @@ def test_accepts_cutting() -> None:
 
 def test_accepts_freeing_up_cash() -> None:
     assert is_affirmative_sell_intent("Sticking to my plan and freeing up cash.")
+
+
+def test_accepts_taking_the_l() -> None:
+    assert is_affirmative_sell_intent("Taking the L on $ALAB at $200.50.")
+    assert is_affirmative_sell_intent("Took the L on $ASTS.")
+    assert is_affirmative_sell_intent("Take the L here on $KRKNF.")
