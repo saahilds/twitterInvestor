@@ -246,7 +246,9 @@ def apply_tokens_to_robin_stocks(
     path: Path | None = None,
 ) -> None:
     """Push tokens into robin_stocks globals and optionally rewrite the pickle."""
-    from robin_stocks import helper
+    # Must use robin_stocks.robinhood.helper — the top-level robin_stocks.helper
+    # module is a different object, so login state / SESSION never reach profiles.
+    from robin_stocks.robinhood import helper
 
     helper.set_login_state(True)
     helper.update_session("Authorization", f"{token_type} {access_token}")
