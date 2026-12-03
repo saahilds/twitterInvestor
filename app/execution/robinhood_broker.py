@@ -21,6 +21,7 @@ from app.execution.holdings import (
 from app.execution.order_details import enrich_broker_order_result
 from app.execution.robinhood_session import RobinhoodSessionManager
 from app.models.schemas import BrokerOrderResult
+from app.risk.market_hours import is_within_regular_market_hours
 
 try:
     from robin_stocks import robinhood as rh
@@ -601,4 +602,12 @@ class RobinhoodBroker:
         return value
 
     def _extended_hours(self) -> bool:
-        return bool(getattr(self.settings, "order_extended_hours", True))
+        """Whether to submit with Robinhood extendedHours=true.
+
+        During regular hours Robinhood rejects ``extendedHours=true`` with
+        ``Extended hours and market hours mismatch.`` Only request extended
+        hours when the setting allows it *and* we are outside RTH.
+        """
+        if not bool(getattr(self.settings, "order_extended_hours", True)):
+            return False
+        return not is_within_regular_market_hours()

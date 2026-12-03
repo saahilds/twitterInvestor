@@ -12,11 +12,18 @@ from app.risk.risk_manager import RiskManager
 from app.testing.risk_config import make_risk_config
 
 
-def test_broker_defaults_to_gtc_extended_hours() -> None:
+def test_broker_defaults_to_gtc_and_respects_extended_hours_setting(monkeypatch) -> None:
     settings = Settings(order_time_in_force="gtc", order_extended_hours=True)
     broker = RobinhoodBroker(settings=settings, logger=logging.getLogger("test"))
     assert broker._time_in_force() == "gtc"
+    monkeypatch.setattr(
+        "app.execution.robinhood_broker.is_within_regular_market_hours",
+        lambda moment=None: False,
+    )
     assert broker._extended_hours() is True
+    settings_off = Settings(order_extended_hours=False)
+    broker_off = RobinhoodBroker(settings=settings_off, logger=logging.getLogger("test"))
+    assert broker_off._extended_hours() is False
 
 
 def test_fractional_quantity_forces_gfd_tif() -> None:
@@ -25,6 +32,26 @@ def test_fractional_quantity_forces_gfd_tif() -> None:
     assert broker._time_in_force(quantity=1.124031) == "gfd"
     assert broker._time_in_force(quantity=3.0) == "gtc"
     assert broker._time_in_force(quantity=0.5) == "gfd"
+
+
+def test_extended_hours_false_during_regular_session(monkeypatch) -> None:
+    settings = Settings(order_extended_hours=True)
+    broker = RobinhoodBroker(settings=settings, logger=logging.getLogger("test"))
+    monkeypatch.setattr(
+        "app.execution.robinhood_broker.is_within_regular_market_hours",
+        lambda moment=None: True,
+    )
+    assert broker._extended_hours() is False
+
+
+def test_extended_hours_true_outside_regular_when_enabled(monkeypatch) -> None:
+    settings = Settings(order_extended_hours=True)
+    broker = RobinhoodBroker(settings=settings, logger=logging.getLogger("test"))
+    monkeypatch.setattr(
+        "app.execution.robinhood_broker.is_within_regular_market_hours",
+        lambda moment=None: False,
+    )
+    assert broker._extended_hours() is True
 
 
 def test_risk_allows_outside_rth_when_extended_hours_enabled(db_session) -> None:
