@@ -19,6 +19,14 @@ def test_broker_defaults_to_gtc_extended_hours() -> None:
     assert broker._extended_hours() is True
 
 
+def test_fractional_quantity_forces_gfd_tif() -> None:
+    settings = Settings(order_time_in_force="gtc", order_extended_hours=True)
+    broker = RobinhoodBroker(settings=settings, logger=logging.getLogger("test"))
+    assert broker._time_in_force(quantity=1.124031) == "gfd"
+    assert broker._time_in_force(quantity=3.0) == "gtc"
+    assert broker._time_in_force(quantity=0.5) == "gfd"
+
+
 def test_risk_allows_outside_rth_when_extended_hours_enabled(db_session) -> None:
     manager = RiskManager(
         make_risk_config(trading_window_enabled=True, order_extended_hours=True)

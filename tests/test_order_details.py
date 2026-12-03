@@ -61,6 +61,30 @@ def test_enrich_broker_rejection_detail_marks_failed() -> None:
     assert result.error_message == "Not enough shares to sell."
 
 
+def test_enrich_non_field_errors_marks_failed() -> None:
+    result = enrich_broker_order_result(
+        BrokerOrderResult(
+            status="submitted",
+            order_id=None,
+            simulation=False,
+            quantity=1.124031,
+            raw_response={
+                "status": "submitted",
+                "order_id": None,
+                "order_type": "limit_at_ask",
+                "ask": 64.5,
+                "limit_price": 64.5,
+                "broker_response": {
+                    "non_field_errors": ["Invalid time in force for fractional order."]
+                },
+            },
+        ),
+        order_execution_mode="limit_at_ask",
+    )
+    assert result.status == "failed"
+    assert result.error_message == "Invalid time in force for fractional order."
+
+
 def test_create_trade_record_fields() -> None:
     from app.models.db_models import SignalAction
     from app.services.trade_recorder import create_trade_record

@@ -403,7 +403,7 @@ class RobinhoodBroker:
             quantity=quantity,
             limitPrice=limit_price,
             account_number=self._account_number,
-            timeInForce=self._time_in_force(),
+            timeInForce=self._time_in_force(quantity=quantity),
             extendedHours=self._extended_hours(),
         )
 
@@ -471,11 +471,12 @@ class RobinhoodBroker:
         raise ValueError(f"ask_price_unavailable:{symbol}")
 
     def _submit_buy_order(self, ticker: str, amount_usd: float) -> dict:
+        # Dollar buys are always fractional-capable; Robinhood rejects GTC on them.
         response = rh.orders.order_buy_fractional_by_price(
             symbol=ticker,
             amountInDollars=amount_usd,
             account_number=self._account_number,
-            timeInForce=self._time_in_force(),
+            timeInForce=self._time_in_force(quantity=0.5),
         )
         if isinstance(response, dict):
             return response
@@ -486,7 +487,7 @@ class RobinhoodBroker:
             symbol=ticker,
             quantity=quantity,
             account_number=self._account_number,
-            timeInForce=self._time_in_force(),
+            timeInForce=self._time_in_force(quantity=quantity),
         )
         if isinstance(response, dict):
             return response
@@ -543,7 +544,7 @@ class RobinhoodBroker:
                 quantity=quantity,
                 stopPrice=rh.stocks.round_price(stop_price),
                 account_number=self._account_number,
-                timeInForce=self._time_in_force(),
+                timeInForce=self._time_in_force(quantity=quantity),
                 extendedHours=self._extended_hours(),
             )
         except Exception as exc:  # pragma: no cover - broker/network
@@ -585,9 +586,19 @@ class RobinhoodBroker:
         except Exception:
             return False
 
-    def _time_in_force(self) -> str:
+    def _time_in_force(self, *, quantity: float | None = None) -> str:
+        """Return Robinhood time-in-force.
+
+        Fractional equity orders are rejected with
+        ``Invalid time in force for fractional order`` when sent as GTC, so any
+        non-whole quantity forces ``gfd`` regardless of the configured default.
+        """
         value = str(getattr(self.settings, "order_time_in_force", "gtc") or "gtc").lower()
-        return value if value in {"gtc", "gfd"} else "gtc"
+        if value not in {"gtc", "gfd"}:
+            value = "gtc"
+        if quantity is not None and not float(quantity).is_integer():
+            return "gfd"
+        return value
 
     def _extended_hours(self) -> bool:
         return bool(getattr(self.settings, "order_extended_hours", True))

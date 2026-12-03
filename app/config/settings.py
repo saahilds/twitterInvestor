@@ -96,7 +96,8 @@ class Settings(BaseSettings):
     enable_live_trading: bool = False
     broker_backend: Literal["robinhood", "mock"] = "robinhood"
     order_execution_mode: Literal["limit_at_ask", "fractional_market"] = "limit_at_ask"
-    # GTC survives the close / 23/5 sessions; gfd cancels at end of regular day.
+    # Preferred TIF for whole-share orders. Fractional qty always forces gfd
+    # (Robinhood rejects GTC on fractional equity orders).
     order_time_in_force: Literal["gtc", "gfd"] = "gtc"
     # Allow Robinhood to fill outside regular hours when the session is open.
     order_extended_hours: bool = True
