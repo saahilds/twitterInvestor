@@ -74,6 +74,7 @@ class ReauthJobSnapshot:
     error: str | None
     message: str | None
     prompt_ready: bool = False
+    approval_confirmed: bool = False
     code_needed: bool = False
     challenge_type: str | None = None
 
@@ -136,6 +137,7 @@ class RobinhoodSessionManager:
                 error=self._reauth.error,
                 message=self._reauth.message,
                 prompt_ready=bool(progress["prompt_ready"]),
+                approval_confirmed=bool(progress["approval_confirmed"]),
                 code_needed=bool(progress["code_needed"]),
                 challenge_type=(
                     str(progress["challenge_type"])

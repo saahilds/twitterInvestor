@@ -203,6 +203,7 @@ def test_confirm_reauth_before_prompt_ready_is_queued() -> None:
     snap = manager.confirm_reauth_approval()
     assert dap.is_approval_confirmed() is True
     assert dap.is_prompt_ready() is False
+    assert snap.approval_confirmed is True
     assert "Approval recorded" in (snap.message or "")
 
 

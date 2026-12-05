@@ -160,6 +160,7 @@ class RobinhoodReauthStatusResponse(BaseModel):
     error: str | None = None
     message: str | None = None
     prompt_ready: bool = False
+    approval_confirmed: bool = False
     code_needed: bool = False
     challenge_type: str | None = None
 

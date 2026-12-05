@@ -259,6 +259,7 @@ def create_router(
             error=job.error,
             message=job.message,
             prompt_ready=bool(getattr(job, "prompt_ready", False)),
+            approval_confirmed=bool(getattr(job, "approval_confirmed", False)),
             code_needed=bool(getattr(job, "code_needed", False)),
             challenge_type=getattr(job, "challenge_type", None),
         )

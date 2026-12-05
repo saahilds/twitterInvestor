@@ -13,12 +13,14 @@ def test_reauth_status_response_serializes_prompt_flags() -> None:
     body = RobinhoodReauthStatusResponse(
         status="awaiting_approval",
         prompt_ready=True,
+        approval_confirmed=True,
         code_needed=False,
         challenge_type=None,
         message="Approve in the Robinhood app",
     )
     dumped = body.model_dump()
     assert dumped["prompt_ready"] is True
+    assert dumped["approval_confirmed"] is True
     assert dumped["code_needed"] is False
     assert "challenge_type" in dumped
 
