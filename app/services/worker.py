@@ -383,7 +383,10 @@ class BotOrchestrator:
         await self._maybe_digest_checkpoints()
 
     async def _release_deferred_orders(self) -> None:
-        if not self.settings.defer_outside_market_hours:
+        # Always call release: it handles open-queue (defer) and EH retries separately.
+        if not (
+            self.settings.defer_outside_market_hours or self.settings.order_extended_hours
+        ):
             return
         for manager in self.managers:
             if not manager.config.enabled:

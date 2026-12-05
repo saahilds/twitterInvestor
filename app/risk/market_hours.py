@@ -133,6 +133,24 @@ def next_full_session_close_after(moment: datetime | None = None) -> datetime:
     return datetime.combine(open_et.date(), MARKET_CLOSE, tzinfo=US_EASTERN)
 
 
+def next_extended_session_end_after(moment: datetime | None = None) -> datetime:
+    """8:00 PM ET end of the extended chart window on/after ``moment``'s trading day.
+
+    Used as the TTL for day-fail → extended-hours retry queues.
+    """
+    if moment is None:
+        moment = datetime.now(US_EASTERN)
+    else:
+        moment = to_eastern(moment)
+
+    candidate = datetime.combine(moment.date(), EXTENDED_CHART_CLOSE, tzinfo=US_EASTERN)
+    if moment.weekday() >= 5 or moment >= candidate:
+        candidate += timedelta(days=1)
+    while candidate.weekday() >= 5:
+        candidate += timedelta(days=1)
+    return candidate
+
+
 def idle_sleep_seconds(
     *,
     poll_interval_seconds: int,

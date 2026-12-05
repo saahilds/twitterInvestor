@@ -15,9 +15,11 @@ from app.models.schemas import BrokerOrderResult, IngestedTweet, RiskCheckResult
 from app.parsing.hybrid_signal_parser import HybridSignalParser
 from app.risk.market_hours import next_full_session_close_after
 from app.services.account_manager import (
+    DEFERRED_EH_RETRY,
     DEFERRED_EXPIRED,
     DEFERRED_QUEUED,
     DEFERRED_RELEASED,
+    QUEUED_FOR_EXTENDED_HOURS_RETRY,
     QUEUED_FOR_MARKET_OPEN,
     AccountManager,
 )
@@ -275,3 +277,130 @@ async def test_queued_signal_expires_after_session(session_factory) -> None:
         assert row is not None
         assert row.deferred_status == DEFERRED_EXPIRED
         assert row.rejection_reason == "deferred_expired"
+
+
+@pytest.mark.asyncio
+async def test_day_hard_fail_queues_extended_hours_retry(session_factory) -> None:
+    """RTH day place that hard-fails is retried once after the close (EH)."""
+    open_at = datetime(2026, 11, 5, 10, 0, tzinfo=ET)
+    after_hours = datetime(2026, 11, 5, 17, 0, tzinfo=ET)
+    risk = RiskManager(make_risk_config(trading_window_enabled=True, ck_portfolio_usd=10_000.0))
+    broker = MagicMock()
+    broker.buy_limit_at_ask = AsyncMock(
+        side_effect=[
+            BrokerOrderResult(
+                status="failed",
+                simulation=False,
+                error_message="broker_reject_session",
+                raw_response={"error": "broker_reject_session"},
+            ),
+            BrokerOrderResult(
+                status="submitted",
+                order_id="eh-1",
+                simulation=False,
+                quantity=1.0,
+                raw_response={},
+            ),
+        ]
+    )
+    settings = Settings(
+        simulation_mode=False,
+        enable_live_trading=True,
+        broker_backend="mock",
+        trading_window_enabled=True,
+        defer_outside_market_hours=True,
+        order_extended_hours=True,
+        order_execution_mode="limit_at_ask",
+        ck_portfolio_usd=10_000.0,
+    )
+    manager = AccountManager(
+        config=AccountManagerConfig(id="individual", robinhood_account="individual"),
+        settings=settings,
+        broker=broker,
+        risk_manager=risk,
+        session_factory=session_factory,
+        logger=logging.getLogger("test"),
+    )
+
+    with session_factory() as db:
+        tweet = Tweet(
+            tweet_id="rth-fail-1",
+            account="CKCapitalxx",
+            text="Added $NFLX with a 3% position at $67.23",
+            posted_at=open_at,
+            fetched_at=open_at,
+        )
+        db.add(tweet)
+        db.commit()
+        db.refresh(tweet)
+        tweet_pk = tweet.id
+
+    ingested = IngestedTweet(
+        tweet_pk=tweet_pk,
+        tweet_id="rth-fail-1",
+        account="CKCapitalxx",
+        text="Added $NFLX with a 3% position at $67.23",
+        posted_at=open_at,
+        fetched_at=open_at,
+        is_reply=False,
+        is_retweet=False,
+    )
+    signal = TradeSignal(
+        source_tweet_id="rth-fail-1",
+        ticker="NFLX",
+        action=SignalAction.BUY,
+        raw_text="Added $NFLX with a 3% position at $67.23",
+        portfolio_allocation_pct=3.0,
+        confidence=0.9,
+        strength="medium",
+        score=4,
+    )
+
+    day = await manager.evaluate_and_execute(signal, ingested, as_of=open_at)
+    assert day.parsed_signal_id is not None
+    assert day.trade_id is not None
+
+    with session_factory() as db:
+        row = db.get(ParsedSignal, day.parsed_signal_id)
+        assert row is not None
+        assert row.deferred_status == DEFERRED_EH_RETRY
+        assert row.rejection_reason == QUEUED_FOR_EXTENDED_HOURS_RETRY
+
+    # Still RTH — EH retry must not fire (RH rejects extendedHours during RTH).
+    assert await manager.release_queued_signals(now=open_at) == 0
+
+    handled = await manager.release_queued_signals(now=after_hours)
+    assert handled == 1
+    assert broker.buy_limit_at_ask.await_count == 2
+
+    with session_factory() as db:
+        row = db.get(ParsedSignal, day.parsed_signal_id)
+        assert row is not None
+        assert row.deferred_status == DEFERRED_RELEASED
+        assert row.rejection_reason is None
+
+
+def test_eh_retry_skip_markers() -> None:
+    from app.services.account_manager import _should_schedule_eh_retry
+
+    assert (
+        _should_schedule_eh_retry(
+            BrokerOrderResult(
+                status="failed",
+                simulation=False,
+                error_message="holding_unavailable_for_sell",
+                raw_response={"error": "holding_unavailable_for_sell"},
+            )
+        )
+        is False
+    )
+    assert (
+        _should_schedule_eh_retry(
+            BrokerOrderResult(
+                status="failed",
+                simulation=False,
+                error_message="broker_reject_session",
+            )
+        )
+        is True
+    )

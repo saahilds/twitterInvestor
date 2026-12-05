@@ -8,6 +8,7 @@ from app.risk.market_hours import (
     idle_sleep_seconds,
     is_within_extended_chart_hours,
     is_within_regular_market_hours,
+    next_extended_session_end_after,
     next_full_session_close_after,
     next_regular_session_open,
     seconds_until_regular_market_open,
@@ -121,3 +122,18 @@ def test_next_session_open_and_full_day_close() -> None:
     friday_night = datetime(2026, 5, 22, 18, 0, tzinfo=ET)
     assert next_regular_session_open(friday_night) == datetime(2026, 5, 25, 9, 30, tzinfo=ET)
     assert next_full_session_close_after(friday_night) == datetime(2026, 5, 25, 16, 0, tzinfo=ET)
+
+
+def test_next_extended_session_end_after() -> None:
+    mid_day = datetime(2026, 5, 20, 10, 0, tzinfo=ET)
+    assert next_extended_session_end_after(mid_day) == datetime(2026, 5, 20, 20, 0, tzinfo=ET)
+
+    after_extended = datetime(2026, 5, 20, 20, 30, tzinfo=ET)
+    assert next_extended_session_end_after(after_extended) == datetime(
+        2026, 5, 21, 20, 0, tzinfo=ET
+    )
+
+    friday_night = datetime(2026, 5, 22, 21, 0, tzinfo=ET)
+    assert next_extended_session_end_after(friday_night) == datetime(
+        2026, 5, 25, 20, 0, tzinfo=ET
+    )

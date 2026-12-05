@@ -104,9 +104,10 @@ class Settings(BaseSettings):
     # Phase 2: paper stops by default; flip true only after you validate fills.
     enable_live_stop_orders: bool = False
     trading_window_enabled: bool = True
-    # Outside regular hours, queue BUY/SELL for the next open instead of dropping them.
-    # Unreleased queues expire at that session's 4:00 PM ET close (one full market day).
-    # We queue rather than place GTC because limit_at_ask needs a live ask.
+    # Outside regular hours, queue BUY/SELL for the next open (day session first).
+    # Unreleased open-queues expire at that session's 4:00 PM ET close.
+    # If the day place hard-fails, one extended-hours retry is scheduled until 8 PM ET
+    # when ORDER_EXTENDED_HOURS is on. We prefer RTH because limit_at_ask needs a live ask.
     defer_outside_market_hours: bool = True
     us_symbols_only: bool = True
     max_trades_per_ticker_per_day: int = 1
