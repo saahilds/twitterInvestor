@@ -338,6 +338,7 @@ class BotOrchestrator:
         await self._maybe_refresh_robinhood_session(now_mono)
         await self._maybe_alert_robinhood_session()
         await self._maybe_alert_robinhood_auth_age()
+        await self._release_deferred_orders()
 
         if self.settings.snapshot_enabled:
             interval = max(60, self.settings.snapshot_interval_seconds)
@@ -380,6 +381,34 @@ class BotOrchestrator:
                 )
 
         await self._maybe_digest_checkpoints()
+
+    async def _release_deferred_orders(self) -> None:
+        if not self.settings.defer_outside_market_hours:
+            return
+        for manager in self.managers:
+            if not manager.config.enabled:
+                continue
+            try:
+                released = await manager.release_queued_signals()
+            except Exception as exc:
+                self.logger.warning(
+                    "deferred_order_release_failed",
+                    extra={
+                        "event_type": "signal_queued",
+                        "manager_id": manager.id,
+                        "error": str(exc),
+                    },
+                )
+                continue
+            if released:
+                self.logger.info(
+                    "deferred_orders_processed",
+                    extra={
+                        "event_type": "signal_queued",
+                        "manager_id": manager.id,
+                        "handled": released,
+                    },
+                )
 
     def _robinhood_session_manager(self):
         for manager in self.managers:

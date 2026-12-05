@@ -22,3 +22,13 @@ def test_infer_adding_decimal_port() -> None:
 def test_infer_swapped_for_pct_in_ticker() -> None:
     assert infer_portfolio_allocation_pct("Swapped that for 3% in $SMTC at $104.00.") == 3.0
     assert infer_portfolio_allocation_pct("Put 2% into $COHR at $200.") == 2.0
+
+
+def test_infer_with_pct_at_price() -> None:
+    assert infer_portfolio_allocation_pct("Added $NFLX with a 3% position at $67.23") == 3.0
+    assert infer_portfolio_allocation_pct("Added $UBER with 2% at $71.60") == 2.0
+    assert infer_portfolio_allocation_pct("Added \n$HOOD\n 1% at $85.85.") == 1.0
+
+
+def test_infer_ignores_pct_off_highs() -> None:
+    assert infer_portfolio_allocation_pct("$NVDA is 30% off highs") is None
