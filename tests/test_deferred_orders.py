@@ -92,6 +92,86 @@ def test_upsize_from_to_allocates_delta() -> None:
 
 
 @pytest.mark.asyncio
+async def test_queued_release_restores_persisted_buy_conviction(session_factory) -> None:
+    """Open release must reuse queue-time conviction, not re-infer from full tweet."""
+    from app.parsing.buy_conviction import BuyConviction
+
+    posted_at = datetime(2026, 11, 5, 8, 58, tzinfo=ET)
+    open_at = datetime(2026, 11, 5, 9, 35, tzinfo=ET)
+    risk = RiskManager(make_risk_config(trading_window_enabled=True, ck_portfolio_usd=10_000.0))
+    broker = MagicMock()
+    broker.buy_limit_at_ask = AsyncMock(
+        return_value=BrokerOrderResult(
+            status="simulated",
+            order_id="sim-conv",
+            simulation=True,
+            quantity=1.0,
+            raw_response={},
+        )
+    )
+    settings = Settings(
+        simulation_mode=True,
+        enable_live_trading=False,
+        broker_backend="mock",
+        trading_window_enabled=True,
+        defer_outside_market_hours=True,
+        ck_portfolio_usd=10_000.0,
+    )
+    manager = AccountManager(
+        config=AccountManagerConfig(id="individual", robinhood_account="individual"),
+        settings=settings,
+        broker=broker,
+        risk_manager=risk,
+        session_factory=session_factory,
+        logger=logging.getLogger("test"),
+    )
+    with session_factory() as db:
+        tweet = Tweet(
+            tweet_id="conv-1",
+            account="CKCapitalxx",
+            text="Scaling in more $NFLX here",
+            posted_at=posted_at,
+            fetched_at=posted_at,
+        )
+        db.add(tweet)
+        db.commit()
+        db.refresh(tweet)
+        tweet_pk = tweet.id
+
+    signal = TradeSignal(
+        source_tweet_id="conv-1",
+        ticker="NFLX",
+        action=SignalAction.BUY,
+        raw_text="Scaling in more $NFLX here",
+        confidence=0.9,
+        strength="medium",
+        score=4,
+        buy_conviction=BuyConviction.RELOAD,
+    )
+    ingested = IngestedTweet(
+        tweet_pk=tweet_pk,
+        tweet_id="conv-1",
+        account="CKCapitalxx",
+        text=signal.raw_text,
+        posted_at=posted_at,
+        fetched_at=posted_at,
+        is_reply=False,
+        is_retweet=False,
+    )
+    queued = await manager.evaluate_and_execute(signal, ingested)
+    assert queued.rejection_reason == QUEUED_FOR_MARKET_OPEN
+    with session_factory() as db:
+        row = db.get(ParsedSignal, queued.parsed_signal_id)
+        assert row is not None
+        assert row.buy_conviction == BuyConviction.RELOAD.value
+
+    assert await manager.release_queued_signals(now=open_at) == 1
+    rebuilt = manager._trade_signal_from_parsed(queued.parsed_signal_id)
+    assert rebuilt is not None
+    assert rebuilt.buy_conviction == BuyConviction.RELOAD
+
+
+@pytest.mark.asyncio
 async def test_outside_hours_queues_for_open(session_factory) -> None:
     posted_at = datetime(2026, 11, 5, 8, 58, tzinfo=ET)
     risk = RiskManager(make_risk_config(trading_window_enabled=True))

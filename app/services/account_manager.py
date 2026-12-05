@@ -16,7 +16,7 @@ from app.execution.holdings import BrokerHolding
 from app.execution.robinhood_broker import RobinhoodBroker
 from app.models.db_models import OpenStopOrder, ParsedSignal, SignalAction, Tweet
 from app.models.schemas import BrokerOrderResult, IngestedTweet, TradeSignal
-from app.parsing.buy_conviction import infer_buy_conviction
+from app.parsing.buy_conviction import BuyConviction, infer_buy_conviction
 from app.risk.market_hours import (
     is_within_regular_market_hours,
     next_extended_session_end_after,
@@ -214,6 +214,9 @@ class AccountManager:
                 parsed_signal.portfolio_allocation_pct = signal.portfolio_allocation_pct
                 parsed_signal.sell_fraction = signal.sell_fraction
                 parsed_signal.sell_sizing_explicit = signal.sell_sizing_explicit
+                parsed_signal.buy_conviction = (
+                    signal.buy_conviction.value if signal.buy_conviction is not None else None
+                )
                 parsed_signal.needs_review = False
                 parsed_signal.review_reason = None
                 if should_queue:
@@ -252,6 +255,9 @@ class AccountManager:
                     rejection_reason=rejection_reason,
                     watch_conviction=(
                         signal.watch_conviction.value if signal.watch_conviction is not None else None
+                    ),
+                    buy_conviction=(
+                        signal.buy_conviction.value if signal.buy_conviction is not None else None
                     ),
                     target_portfolio_pct=signal.target_portfolio_pct,
                     portfolio_allocation_pct=signal.portfolio_allocation_pct,
@@ -934,8 +940,14 @@ class AccountManager:
             if row is None:
                 return None
             buy_conviction = None
-            if row.action == SignalAction.BUY and row.raw_text:
-                buy_conviction = infer_buy_conviction(row.raw_text)
+            if row.action == SignalAction.BUY:
+                if row.buy_conviction:
+                    try:
+                        buy_conviction = BuyConviction(row.buy_conviction)
+                    except ValueError:
+                        buy_conviction = None
+                if buy_conviction is None and row.raw_text:
+                    buy_conviction = infer_buy_conviction(row.raw_text)
             return TradeSignal(
                 source_tweet_id=row.source_tweet_id,
                 ticker=row.ticker,

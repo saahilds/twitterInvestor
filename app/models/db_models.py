@@ -73,6 +73,7 @@ class ParsedSignal(Base):
     suggested_trade_usd: Mapped[float] = mapped_column(Float, default=0.0)
     rejection_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
     watch_conviction: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    buy_conviction: Mapped[str | None] = mapped_column(String(32), nullable=True)
     target_portfolio_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
     portfolio_allocation_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
     sell_fraction: Mapped[float | None] = mapped_column(Float, nullable=True)

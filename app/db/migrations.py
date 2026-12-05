@@ -196,6 +196,7 @@ def migrate_parsed_signals_deferred_orders(engine: Engine) -> None:
         ("sell_sizing_explicit", "BOOLEAN DEFAULT 0"),
         ("deferred_status", "VARCHAR(32)"),
         ("deferred_expires_at", "DATETIME"),
+        ("buy_conviction", "VARCHAR(32)"),
     ]
     with engine.begin() as connection:
         for column_name, column_type in additions:
