@@ -225,8 +225,9 @@ class AccountManager:
                     parsed_signal.deferred_expires_at = deferred_expires_at
                 elif risk_result.allowed:
                     parsed_signal.rejection_reason = None
-                    if parsed_signal.deferred_status in {DEFERRED_QUEUED, DEFERRED_EH_RETRY}:
-                        parsed_signal.deferred_status = DEFERRED_RELEASED
+                    # Keep queued/eh_retry until the broker place succeeds (or EH
+                    # is scheduled). Marking released here left failed places as
+                    # "released" with a null rejection_reason.
                 else:
                     parsed_signal.rejection_reason = rejection_reason
                     prior_deferred = parsed_signal.deferred_status
@@ -492,17 +493,18 @@ class AccountManager:
         # status when available (covers rejected-after-submit).
         terminal_status = order_result_status or order_result.status
         wall_now = datetime.now(timezone.utc)
+        eh_scheduled = False
         if (
             signal.action in {SignalAction.BUY, SignalAction.SELL}
             and _should_schedule_eh_retry(order_result, terminal_status=terminal_status)
             and self.settings.order_extended_hours
             and is_within_regular_market_hours(risk_as_of)
         ):
-            scheduled = self._schedule_extended_hours_retry(
+            eh_scheduled = self._schedule_extended_hours_retry(
                 parsed_signal_id,
                 now=wall_now,
             )
-            if scheduled:
+            if eh_scheduled:
                 self.logger.info(
                     "signal_queued_for_extended_hours_retry",
                     extra={
@@ -516,6 +518,14 @@ class AccountManager:
                         "error": order_result.error_message,
                     },
                 )
+
+        terminal = (terminal_status or "").lower()
+        place_ok = terminal not in _HARD_BROKER_FAIL_STATUSES
+        self._finalize_deferred_after_place(
+            parsed_signal_id,
+            success=place_ok,
+            eh_scheduled=eh_scheduled,
+        )
 
         if order_result.status != "failed" and signal.ticker:
             with self.session_factory() as db:
@@ -883,6 +893,29 @@ class AccountManager:
             )
             handled += 1
         return handled
+
+    def _finalize_deferred_after_place(
+        self,
+        parsed_signal_id: int,
+        *,
+        success: bool,
+        eh_scheduled: bool,
+    ) -> None:
+        """Mark deferred rows released only after a successful place."""
+        with self.session_factory() as db:
+            row = db.get(ParsedSignal, parsed_signal_id)
+            if row is None:
+                return
+            if row.deferred_status not in {DEFERRED_QUEUED, DEFERRED_EH_RETRY}:
+                return
+            if success:
+                row.deferred_status = DEFERRED_RELEASED
+                row.rejection_reason = None
+            elif eh_scheduled:
+                return
+            else:
+                row.deferred_status = None
+            db.commit()
 
     def _schedule_extended_hours_retry(
         self,
