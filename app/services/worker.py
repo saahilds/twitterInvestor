@@ -163,6 +163,10 @@ class BotOrchestrator:
                 self._feed_idle = False
 
             try:
+                # Release deferred open-queue / EH retries before new tweets so a
+                # same-ticker alert cannot place first and knock out the queue
+                # via daily_limit.
+                await self._release_deferred_orders()
                 had_activity = await self._process_iteration()
                 self._iteration_count += 1
                 self._last_error = None

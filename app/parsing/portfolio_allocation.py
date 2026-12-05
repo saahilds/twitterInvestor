@@ -48,9 +48,9 @@ _PCT_AT_PRICE = re.compile(
     r"\b(\d+(?:\.\d+)?)\s*(?:%|percent|pct)\s*at\s*\$\s*\d",
     re.IGNORECASE,
 )
-# Drawdown / from-to destination before "N% at $…" is not a sleeve size.
+# Drawdown / gain / from-to destination before "N% at $…" is not a sleeve size.
 _NON_ALLOC_BEFORE_PCT = re.compile(
-    r"(?:down|off|below|under|to)\s+$",
+    r"(?:down|off|below|under|to|up)\s+$",
     re.IGNORECASE,
 )
 # "Upsized $NFLX from 3% to 4% at $63" — trade the delta, not destination weight.

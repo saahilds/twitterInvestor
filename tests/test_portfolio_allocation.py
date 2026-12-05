@@ -47,6 +47,10 @@ def test_infer_ignores_drawdown_at_dollar_price() -> None:
     assert infer_portfolio_allocation_pct("Added $NFLX here — down 30% at $52") is None
 
 
+def test_infer_ignores_gain_at_dollar_price() -> None:
+    assert infer_portfolio_allocation_pct("Added $NFLX here — up 30% at $52") is None
+
+
 def test_infer_ignores_with_pct_conviction() -> None:
     assert infer_portfolio_allocation_pct("Added $NFLX with 30% conviction at the lows") is None
 
