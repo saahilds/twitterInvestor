@@ -478,18 +478,21 @@ class AccountManager:
                 )
 
         # Day-first policy: hard broker fail during RTH → one EH retry after close.
-        # Uses refreshed trade status when available (covers rejected as well as failed).
+        # Gate on risk_as_of (same clock as the day-session attempt). TTL uses
+        # wall-clock so catch-up of an older RTH tweet gets tonight's EH window
+        # instead of an already-expired tweet-time end. Uses refreshed trade
+        # status when available (covers rejected-after-submit).
         terminal_status = order_result_status or order_result.status
+        wall_now = datetime.now(timezone.utc)
         if (
             signal.action in {SignalAction.BUY, SignalAction.SELL}
-            and terminal_status in _HARD_BROKER_FAIL_STATUSES
-            and _should_schedule_eh_retry(order_result)
+            and _should_schedule_eh_retry(order_result, terminal_status=terminal_status)
             and self.settings.order_extended_hours
             and is_within_regular_market_hours(risk_as_of)
         ):
             scheduled = self._schedule_extended_hours_retry(
                 parsed_signal_id,
-                now=risk_as_of,
+                now=wall_now,
             )
             if scheduled:
                 self.logger.info(
@@ -1103,10 +1106,8 @@ def _is_deferred_retryable(reason: str | None) -> bool:
     return any(reason == prefix or reason.startswith(prefix) for prefix in _DEFERRED_RETRYABLE_PREFIXES)
 
 
-def _should_schedule_eh_retry(order_result: BrokerOrderResult) -> bool:
-    """True when a day-session broker hard-fail is worth one extended-hours retry."""
-    if order_result.status not in _HARD_BROKER_FAIL_STATUSES:
-        return False
+def _eh_retry_error_allowed(order_result: BrokerOrderResult) -> bool:
+    """False for fails that extended hours cannot fix (no position, bad size, …)."""
     blob = " ".join(
         str(part)
         for part in (
@@ -1116,6 +1117,23 @@ def _should_schedule_eh_retry(order_result: BrokerOrderResult) -> bool:
         if part
     ).lower()
     return not any(marker in blob for marker in _EH_RETRY_SKIP_ERROR_MARKERS)
+
+
+def _should_schedule_eh_retry(
+    order_result: BrokerOrderResult,
+    *,
+    terminal_status: str | None = None,
+) -> bool:
+    """True when a day-session broker hard-fail is worth one extended-hours retry.
+
+    ``terminal_status`` may come from a post-submit status refresh (e.g. rejected
+    after Robinhood accepted an order id) while ``order_result.status`` is still
+    ``submitted``.
+    """
+    status = terminal_status or order_result.status
+    if status not in _HARD_BROKER_FAIL_STATUSES:
+        return False
+    return _eh_retry_error_allowed(order_result)
 
 
 def _ingested_from_tweet(tweet: Tweet) -> IngestedTweet:

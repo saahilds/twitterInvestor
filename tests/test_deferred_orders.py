@@ -13,7 +13,7 @@ from app.config.settings import Settings
 from app.models.db_models import ParsedSignal, SignalAction, Tweet
 from app.models.schemas import BrokerOrderResult, IngestedTweet, RiskCheckResult, TradeSignal
 from app.parsing.hybrid_signal_parser import HybridSignalParser
-from app.risk.market_hours import next_full_session_close_after
+from app.risk.market_hours import next_extended_session_end_after, next_full_session_close_after
 from app.services.account_manager import (
     DEFERRED_EH_RETRY,
     DEFERRED_EXPIRED,
@@ -365,6 +365,18 @@ async def test_day_hard_fail_queues_extended_hours_retry(session_factory) -> Non
         assert row is not None
         assert row.deferred_status == DEFERRED_EH_RETRY
         assert row.rejection_reason == QUEUED_FOR_EXTENDED_HOURS_RETRY
+        # TTL is wall-clock (tonight/next EH end), not tweet-day close.
+        assert row.deferred_expires_at is not None
+        got = row.deferred_expires_at
+        if got.tzinfo is None:
+            got = got.replace(tzinfo=timezone.utc)
+        wall_ttl = next_extended_session_end_after(datetime.now(timezone.utc)).astimezone(
+            timezone.utc
+        )
+        assert got.astimezone(timezone.utc) == wall_ttl
+        tweet_day_ttl = next_extended_session_end_after(open_at).astimezone(timezone.utc)
+        if tweet_day_ttl != wall_ttl:
+            assert got.astimezone(timezone.utc) != tweet_day_ttl
 
     # Still RTH — EH retry must not fire (RH rejects extendedHours during RTH).
     assert await manager.release_queued_signals(now=open_at) == 0
@@ -401,6 +413,19 @@ def test_eh_retry_skip_markers() -> None:
                 simulation=False,
                 error_message="broker_reject_session",
             )
+        )
+        is True
+    )
+    # Submitted initially, then status sync says rejected — still schedule EH retry.
+    assert (
+        _should_schedule_eh_retry(
+            BrokerOrderResult(
+                status="submitted",
+                simulation=False,
+                order_id="abc",
+                error_message=None,
+            ),
+            terminal_status="rejected",
         )
         is True
     )
