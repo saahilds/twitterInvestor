@@ -54,6 +54,34 @@ def test_extended_hours_true_outside_regular_when_enabled(monkeypatch) -> None:
     assert broker._extended_hours() is True
 
 
+def test_submit_sell_order_passes_extended_hours(monkeypatch) -> None:
+    """EH retry sells must set extendedHours (robin_stocks defaults it to False)."""
+    from types import SimpleNamespace
+
+    settings = Settings(order_extended_hours=True)
+    broker = RobinhoodBroker(settings=settings, logger=logging.getLogger("test"))
+    monkeypatch.setattr(
+        "app.execution.robinhood_broker.is_within_regular_market_hours",
+        lambda moment=None: False,
+    )
+    captured: dict = {}
+
+    def fake_sell(**kwargs):
+        captured.update(kwargs)
+        return {"id": "sell-1"}
+
+    monkeypatch.setattr(
+        "app.execution.robinhood_broker.rh",
+        SimpleNamespace(orders=SimpleNamespace(order_sell_fractional_by_quantity=fake_sell)),
+    )
+    broker._account_number = "acct"
+    result = broker._submit_sell_order("NFLX", 1.5)
+    assert result == {"id": "sell-1"}
+    assert captured.get("extendedHours") is True
+    assert captured.get("symbol") == "NFLX"
+    assert captured.get("quantity") == 1.5
+
+
 def test_risk_allows_outside_rth_when_extended_hours_enabled(db_session) -> None:
     manager = RiskManager(
         make_risk_config(trading_window_enabled=True, order_extended_hours=True)

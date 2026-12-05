@@ -219,6 +219,7 @@ class HybridSignalParser:
                 ticker=segment.ticker,
                 action=shared_action,
                 score=score,
+                sizing_text=segment.local_text,
             )
             return signal if force_trade else self._gate_non_header_trade(signal)
 
@@ -394,6 +395,7 @@ class HybridSignalParser:
                 ticker=segment.ticker,
                 action=action,
                 score=score,
+                sizing_text=local,
             )
 
         prediction = self._classifier.predict_buy_sell(decision_text)
@@ -405,6 +407,7 @@ class HybridSignalParser:
             prediction=prediction,
             needs_review=needs_review,
             review_reason="trade_header_low_conf" if needs_review else None,
+            sizing_text=local,
         )
 
     def _maybe_stop_signal(
@@ -474,6 +477,7 @@ class HybridSignalParser:
         ticker: str,
         action: SignalAction,
         score: int,
+        sizing_text: str | None = None,
     ) -> TradeSignal:
         confidence = min(0.99, 0.50 + (score * 0.08))
         strength = RuleBasedSignalParser._strength_from_score(score)
@@ -482,17 +486,32 @@ class HybridSignalParser:
         sell_sizing_explicit = False
         buy_conviction = None
         portfolio_allocation_pct = None
+        # Prefer per-cashtag local text so shared-action multi-buys keep distinct %.
+        size_from = sizing_text or raw_text
         if action == SignalAction.SELL:
-            target_portfolio_pct = infer_target_portfolio_pct(raw_text)
-            sell_sizing_explicit = has_explicit_sell_sizing(raw_text)
+            target_portfolio_pct = infer_target_portfolio_pct(size_from)
+            if target_portfolio_pct is None and sizing_text:
+                target_portfolio_pct = infer_target_portfolio_pct(raw_text)
+            local_explicit = bool(sizing_text) and has_explicit_sell_sizing(sizing_text)
+            tweet_explicit = has_explicit_sell_sizing(raw_text)
+            sell_sizing_explicit = local_explicit or tweet_explicit
             if target_portfolio_pct is None:
+                fraction_text = (
+                    sizing_text
+                    if local_explicit
+                    else raw_text
+                    if tweet_explicit
+                    else size_from
+                )
                 sell_fraction = infer_sell_fraction(
-                    raw_text,
+                    fraction_text,
                     default_fraction=self._rules.default_sell_fraction,
                 )
         elif action == SignalAction.BUY:
-            buy_conviction = infer_buy_conviction(raw_text)
-            portfolio_allocation_pct = infer_portfolio_allocation_pct(raw_text)
+            buy_conviction = infer_buy_conviction(size_from) or infer_buy_conviction(raw_text)
+            portfolio_allocation_pct = infer_portfolio_allocation_pct(size_from)
+            if portfolio_allocation_pct is None and sizing_text:
+                portfolio_allocation_pct = infer_portfolio_allocation_pct(raw_text)
 
         return TradeSignal(
             source_tweet_id=source_tweet_id,
@@ -527,6 +546,7 @@ class HybridSignalParser:
         prediction: ActionPrediction,
         needs_review: bool = False,
         review_reason: str | None = None,
+        sizing_text: str | None = None,
     ) -> TradeSignal:
         score = max(3, int(round(prediction.confidence * 10)))
         confidence = min(0.99, max(0.5, prediction.confidence))
@@ -536,19 +556,33 @@ class HybridSignalParser:
         sell_sizing_explicit = False
         buy_conviction = None
         portfolio_allocation_pct = None
+        size_from = sizing_text or raw_text
         if prediction.action == SignalAction.SELL:
-            target_portfolio_pct = infer_target_portfolio_pct(raw_text)
-            sell_sizing_explicit = has_explicit_sell_sizing(raw_text)
+            target_portfolio_pct = infer_target_portfolio_pct(size_from)
+            if target_portfolio_pct is None and sizing_text:
+                target_portfolio_pct = infer_target_portfolio_pct(raw_text)
+            local_explicit = bool(sizing_text) and has_explicit_sell_sizing(sizing_text)
+            tweet_explicit = has_explicit_sell_sizing(raw_text)
+            sell_sizing_explicit = local_explicit or tweet_explicit
             if target_portfolio_pct is None:
+                fraction_text = (
+                    sizing_text
+                    if local_explicit
+                    else raw_text
+                    if tweet_explicit
+                    else size_from
+                )
                 sell_fraction = infer_sell_fraction(
-                    raw_text,
+                    fraction_text,
                     default_fraction=self._rules.default_sell_fraction,
                 )
             else:
                 sell_fraction = None
         elif prediction.action == SignalAction.BUY:
-            buy_conviction = infer_buy_conviction(raw_text)
-            portfolio_allocation_pct = infer_portfolio_allocation_pct(raw_text)
+            buy_conviction = infer_buy_conviction(size_from) or infer_buy_conviction(raw_text)
+            portfolio_allocation_pct = infer_portfolio_allocation_pct(size_from)
+            if portfolio_allocation_pct is None and sizing_text:
+                portfolio_allocation_pct = infer_portfolio_allocation_pct(raw_text)
 
         return TradeSignal(
             source_tweet_id=source_tweet_id,

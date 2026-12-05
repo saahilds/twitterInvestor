@@ -64,6 +64,22 @@ def test_nflx_multi_allocations_parsed() -> None:
     assert by_ticker["ALAB"].sell_fraction == 1.0
 
 
+def test_shared_buy_multi_keeps_per_ticker_allocations() -> None:
+    """Shared BUY action must not copy the first % onto every cashtag."""
+    text = """Trade
+
+Added $NFLX with a 3% position at $67.23
+Added $UBER with 2% at $71.60
+Added $HOOD 1% at $85.85.
+"""
+    parser = HybridSignalParser(known_tickers=["NFLX", "UBER", "HOOD"])
+    signals = parser.parse(text, source_tweet_id="alloc-shared")
+    by_ticker = {s.ticker: s for s in signals if s.action != SignalAction.IGNORE}
+    assert by_ticker["NFLX"].portfolio_allocation_pct == 3.0
+    assert by_ticker["UBER"].portfolio_allocation_pct == 2.0
+    assert by_ticker["HOOD"].portfolio_allocation_pct == 1.0
+
+
 @pytest.mark.asyncio
 async def test_outside_hours_queues_for_open(session_factory) -> None:
     posted_at = datetime(2026, 11, 5, 8, 58, tzinfo=ET)
