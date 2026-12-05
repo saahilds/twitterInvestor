@@ -43,5 +43,18 @@ def test_infer_ignores_drawdown_at_level_without_dollar() -> None:
     )
 
 
+def test_infer_ignores_drawdown_at_dollar_price() -> None:
+    assert infer_portfolio_allocation_pct("Added $NFLX here — down 30% at $52") is None
+
+
+def test_infer_ignores_with_pct_conviction() -> None:
+    assert infer_portfolio_allocation_pct("Added $NFLX with 30% conviction at the lows") is None
+
+
+def test_infer_trim_from_to_does_not_block_later_buy_alloc() -> None:
+    text = "Trimmed $GOOGL from 10% to 8% at $193.47. Added $HOOD with a 1% position at $85."
+    assert infer_portfolio_allocation_pct(text) == 1.0
+
+
 def test_infer_ignores_pct_off_highs() -> None:
     assert infer_portfolio_allocation_pct("$NVDA is 30% off highs") is None

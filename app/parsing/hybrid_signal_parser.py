@@ -515,7 +515,12 @@ class HybridSignalParser:
                     buy_conviction = tweet_conviction
             portfolio_allocation_pct = infer_portfolio_allocation_pct(size_from)
             if portfolio_allocation_pct is None and sizing_text:
-                portfolio_allocation_pct = infer_portfolio_allocation_pct(raw_text)
+                # Shared "with N% position" may live outside the cashtag window;
+                # never inherit another ticker's from-to upsize delta.
+                portfolio_allocation_pct = infer_portfolio_allocation_pct(
+                    raw_text,
+                    allow_from_to=False,
+                )
 
         return TradeSignal(
             source_tweet_id=source_tweet_id,
@@ -590,7 +595,10 @@ class HybridSignalParser:
                     buy_conviction = tweet_conviction
             portfolio_allocation_pct = infer_portfolio_allocation_pct(size_from)
             if portfolio_allocation_pct is None and sizing_text:
-                portfolio_allocation_pct = infer_portfolio_allocation_pct(raw_text)
+                portfolio_allocation_pct = infer_portfolio_allocation_pct(
+                    raw_text,
+                    allow_from_to=False,
+                )
 
         return TradeSignal(
             source_tweet_id=source_tweet_id,
