@@ -37,14 +37,15 @@ _WITH_PCT = re.compile(
     re.IGNORECASE,
 )
 # "Added $HOOD 1% at $85.85" (ticker/newlines may sit between the verb and the %)
+# Require `$` before the price so "down 30% at 52-week lows" is not an allocation.
 _ADDED_PCT_AT_PRICE = re.compile(
     r"(?:added|adding|add|bought|buying|buy)\b[\s\S]{0,120}?"
-    r"\b(\d+(?:\.\d+)?)\s*(?:%|percent|pct)\s*at\s*\$?\s*\d",
+    r"\b(\d+(?:\.\d+)?)\s*(?:%|percent|pct)\s*at\s*\$\s*\d",
     re.IGNORECASE,
 )
 # Segment already classified as a buy: "1% at $85.85"
 _PCT_AT_PRICE = re.compile(
-    r"\b(\d+(?:\.\d+)?)\s*(?:%|percent|pct)\s*at\s*\$?\s*\d",
+    r"\b(\d+(?:\.\d+)?)\s*(?:%|percent|pct)\s*at\s*\$\s*\d",
     re.IGNORECASE,
 )
 # "Upsized $NFLX from 3% to 4% at $63" — destination weight is not the add size.

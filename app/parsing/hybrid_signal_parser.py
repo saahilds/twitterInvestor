@@ -4,7 +4,7 @@ from collections.abc import Iterable
 
 from app.models.db_models import SignalAction
 from app.models.schemas import TradeSignal
-from app.parsing.buy_conviction import infer_buy_conviction
+from app.parsing.buy_conviction import BuyConviction, infer_buy_conviction
 from app.parsing.buy_intent import is_affirmative_buy_intent
 from app.parsing.ml_action_classifier import ActionClassifier, ActionPrediction
 from app.parsing.options_intent import is_options_contract_language
@@ -508,7 +508,11 @@ class HybridSignalParser:
                     default_fraction=self._rules.default_sell_fraction,
                 )
         elif action == SignalAction.BUY:
-            buy_conviction = infer_buy_conviction(size_from) or infer_buy_conviction(raw_text)
+            buy_conviction = infer_buy_conviction(size_from)
+            if sizing_text is not None and buy_conviction == BuyConviction.STANDARD:
+                tweet_conviction = infer_buy_conviction(raw_text)
+                if tweet_conviction != BuyConviction.STANDARD:
+                    buy_conviction = tweet_conviction
             portfolio_allocation_pct = infer_portfolio_allocation_pct(size_from)
             if portfolio_allocation_pct is None and sizing_text:
                 portfolio_allocation_pct = infer_portfolio_allocation_pct(raw_text)
@@ -579,7 +583,11 @@ class HybridSignalParser:
             else:
                 sell_fraction = None
         elif prediction.action == SignalAction.BUY:
-            buy_conviction = infer_buy_conviction(size_from) or infer_buy_conviction(raw_text)
+            buy_conviction = infer_buy_conviction(size_from)
+            if sizing_text is not None and buy_conviction == BuyConviction.STANDARD:
+                tweet_conviction = infer_buy_conviction(raw_text)
+                if tweet_conviction != BuyConviction.STANDARD:
+                    buy_conviction = tweet_conviction
             portfolio_allocation_pct = infer_portfolio_allocation_pct(size_from)
             if portfolio_allocation_pct is None and sizing_text:
                 portfolio_allocation_pct = infer_portfolio_allocation_pct(raw_text)

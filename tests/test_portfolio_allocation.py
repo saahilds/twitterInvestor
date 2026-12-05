@@ -37,5 +37,11 @@ def test_infer_upsize_from_to_uses_delta_not_destination() -> None:
     assert infer_portfolio_allocation_pct("Trimmed $GOOGL from 10% to 8% at $193.47") is None
 
 
+def test_infer_ignores_drawdown_at_level_without_dollar() -> None:
+    assert (
+        infer_portfolio_allocation_pct("Added $NFLX here — down 30% at 52-week lows") is None
+    )
+
+
 def test_infer_ignores_pct_off_highs() -> None:
     assert infer_portfolio_allocation_pct("$NVDA is 30% off highs") is None
