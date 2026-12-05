@@ -80,6 +80,17 @@ Added $HOOD 1% at $85.85.
     assert by_ticker["HOOD"].portfolio_allocation_pct == 1.0
 
 
+def test_upsize_from_to_allocates_delta() -> None:
+    parser = HybridSignalParser(known_tickers=["NFLX", "UBER"])
+    signals = parser.parse(
+        "Trade\n\nUpsized $NFLX from 3% to 4% at $63.23\nUpsized $UBER from 2% to 3% at $69.73",
+        source_tweet_id="upsize-delta",
+    )
+    by_ticker = {s.ticker: s for s in signals if s.action != SignalAction.IGNORE}
+    assert by_ticker["NFLX"].portfolio_allocation_pct == 1.0
+    assert by_ticker["UBER"].portfolio_allocation_pct == 1.0
+
+
 @pytest.mark.asyncio
 async def test_outside_hours_queues_for_open(session_factory) -> None:
     posted_at = datetime(2026, 11, 5, 8, 58, tzinfo=ET)

@@ -30,5 +30,12 @@ def test_infer_with_pct_at_price() -> None:
     assert infer_portfolio_allocation_pct("Added \n$HOOD\n 1% at $85.85.") == 1.0
 
 
+def test_infer_upsize_from_to_uses_delta_not_destination() -> None:
+    assert infer_portfolio_allocation_pct("Upsized $NFLX from 3% to 4% at $63.23") == 1.0
+    assert infer_portfolio_allocation_pct("Upsized $UBER from 2% to 3% at $69.73") == 1.0
+    # Trim language is not a buy allocation.
+    assert infer_portfolio_allocation_pct("Trimmed $GOOGL from 10% to 8% at $193.47") is None
+
+
 def test_infer_ignores_pct_off_highs() -> None:
     assert infer_portfolio_allocation_pct("$NVDA is 30% off highs") is None

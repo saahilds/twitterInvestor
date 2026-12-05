@@ -47,6 +47,11 @@ _PCT_AT_PRICE = re.compile(
     r"\b(\d+(?:\.\d+)?)\s*(?:%|percent|pct)\s*at\s*\$?\s*\d",
     re.IGNORECASE,
 )
+# "Upsized $NFLX from 3% to 4% at $63" — destination weight is not the add size.
+_FROM_TO_WEIGHT = re.compile(
+    r"from\s+(\d+(?:\.\d+)?)\s*(?:%|percent|pct)\s+to\s+(\d+(?:\.\d+)?)\s*(?:%|percent|pct)",
+    re.IGNORECASE,
+)
 
 _ALLOC_PATTERNS = (
     _ADDITION_PORT,
@@ -64,6 +69,16 @@ _ALLOC_PATTERNS = (
 def infer_portfolio_allocation_pct(text: str) -> float | None:
     """Extract an explicit portfolio allocation % from a buy tweet, if present."""
     snippet = extract_action_snippet(text)
+    from_to = _FROM_TO_WEIGHT.search(snippet) or _FROM_TO_WEIGHT.search(text)
+    if from_to is not None:
+        start_pct = float(from_to.group(1))
+        end_pct = float(from_to.group(2))
+        # Upsize: trade the delta, not the destination weight (avoids 4% buys on 3→4).
+        if end_pct > start_pct > 0:
+            delta = end_pct - start_pct
+            if 0 < delta <= 100:
+                return delta
+        return None
     for pattern in _ALLOC_PATTERNS:
         match = pattern.search(snippet)
         if match is None:
