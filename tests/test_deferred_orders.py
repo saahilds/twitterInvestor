@@ -144,11 +144,15 @@ async def test_outside_hours_queues_for_open(session_factory) -> None:
         assert row.deferred_status == DEFERRED_QUEUED
         assert row.portfolio_allocation_pct == 3.0
         assert row.deferred_expires_at is not None
-        expected_expiry = next_full_session_close_after(posted_at).astimezone(timezone.utc)
+        expected_expiry = next_full_session_close_after(datetime.now(timezone.utc)).astimezone(
+            timezone.utc
+        )
         got = row.deferred_expires_at
         if got.tzinfo is None:
             got = got.replace(tzinfo=timezone.utc)
         assert got.astimezone(timezone.utc) == expected_expiry
+        # Late catch-up must not inherit an already-elapsed tweet-day close.
+        assert got.astimezone(timezone.utc) >= datetime.now(timezone.utc)
 
 
 @pytest.mark.asyncio
@@ -285,6 +289,14 @@ async def test_queued_signal_expires_after_session(session_factory) -> None:
         portfolio_allocation_pct=2.0,
     )
     queued = await manager.evaluate_and_execute(signal, ingested)
+    # Pin an elapsed TTL (queue path uses wall-clock; inject tweet-day close here).
+    with session_factory() as db:
+        row = db.get(ParsedSignal, queued.parsed_signal_id)
+        assert row is not None
+        row.deferred_expires_at = next_full_session_close_after(posted_at).astimezone(
+            timezone.utc
+        )
+        db.commit()
     handled = await manager.release_queued_signals(now=after_expiry)
     assert handled == 1
 

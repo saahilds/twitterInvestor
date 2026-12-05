@@ -187,9 +187,11 @@ class AccountManager:
             if should_queue:
                 rejection_reason = QUEUED_FOR_MARKET_OPEN
                 deferred_status = DEFERRED_QUEUED
-                deferred_expires_at = next_full_session_close_after(tweet.posted_at).astimezone(
-                    timezone.utc
-                )
+                # Wall-clock TTL so late ingest/catch-up after the tweet-day close
+                # still waits for the next open instead of expiring immediately.
+                deferred_expires_at = next_full_session_close_after(
+                    datetime.now(timezone.utc)
+                ).astimezone(timezone.utc)
 
             if reuse_parsed_signal_id is not None:
                 parsed_signal = db.execute(
