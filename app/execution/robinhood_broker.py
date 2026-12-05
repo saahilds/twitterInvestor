@@ -489,6 +489,8 @@ class RobinhoodBroker:
             quantity=quantity,
             account_number=self._account_number,
             timeInForce=self._time_in_force(quantity=quantity),
+            # Same EH gate as buys/stops — required for day-fail → eh_retry sells.
+            extendedHours=self._extended_hours(),
         )
         if isinstance(response, dict):
             return response

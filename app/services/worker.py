@@ -163,6 +163,10 @@ class BotOrchestrator:
                 self._feed_idle = False
 
             try:
+                # Release deferred open-queue / EH retries before new tweets so a
+                # same-ticker alert cannot place first and knock out the queue
+                # via daily_limit.
+                await self._release_deferred_orders()
                 had_activity = await self._process_iteration()
                 self._iteration_count += 1
                 self._last_error = None
@@ -338,6 +342,7 @@ class BotOrchestrator:
         await self._maybe_refresh_robinhood_session(now_mono)
         await self._maybe_alert_robinhood_session()
         await self._maybe_alert_robinhood_auth_age()
+        await self._release_deferred_orders()
 
         if self.settings.snapshot_enabled:
             interval = max(60, self.settings.snapshot_interval_seconds)
@@ -380,6 +385,37 @@ class BotOrchestrator:
                 )
 
         await self._maybe_digest_checkpoints()
+
+    async def _release_deferred_orders(self) -> None:
+        # Always call release: it handles open-queue (defer) and EH retries separately.
+        if not (
+            self.settings.defer_outside_market_hours or self.settings.order_extended_hours
+        ):
+            return
+        for manager in self.managers:
+            if not manager.config.enabled:
+                continue
+            try:
+                released = await manager.release_queued_signals()
+            except Exception as exc:
+                self.logger.warning(
+                    "deferred_order_release_failed",
+                    extra={
+                        "event_type": "signal_queued",
+                        "manager_id": manager.id,
+                        "error": str(exc),
+                    },
+                )
+                continue
+            if released:
+                self.logger.info(
+                    "deferred_orders_processed",
+                    extra={
+                        "event_type": "signal_queued",
+                        "manager_id": manager.id,
+                        "handled": released,
+                    },
+                )
 
     def _robinhood_session_manager(self):
         for manager in self.managers:

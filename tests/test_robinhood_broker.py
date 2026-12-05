@@ -51,9 +51,14 @@ def test_submit_sell_order_uses_share_quantity(monkeypatch) -> None:
     broker = RobinhoodBroker(settings=Settings(), logger=logging.getLogger("test"))
     broker._account_number = "116195792456"
 
+    monkeypatch.setattr(
+        "app.execution.robinhood_broker.is_within_regular_market_hours",
+        lambda moment=None: True,
+    )
     result = broker._submit_sell_order("ASTS", 1.25)
 
     assert result["id"] == "order-sell-1"
     assert captured["quantity"] == 1.25
     assert captured["account_number"] == "116195792456"
+    assert captured["extendedHours"] is False
     assert "amountInDollars" not in captured
