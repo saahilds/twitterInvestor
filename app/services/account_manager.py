@@ -874,8 +874,10 @@ class AccountManager:
             elif deferred_status == DEFERRED_EH_RETRY:
                 if not self.settings.order_extended_hours:
                     continue
-                # Robinhood rejects extendedHours=true during RTH.
-                if not outside_rth:
+                # One EH retry only in Mon–Fri extended windows (7–9:30 / 16–20).
+                # Idle maintenance still runs overnight; do not place all_day ATS.
+                # Robinhood also rejects extendedHours=true during RTH.
+                if not bot_active or not outside_rth:
                     continue
             else:
                 continue

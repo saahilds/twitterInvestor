@@ -516,6 +516,156 @@ async def test_day_hard_fail_queues_extended_hours_retry(session_factory) -> Non
         assert row.rejection_reason is None
 
 
+@pytest.mark.asyncio
+async def test_eh_retry_skips_overnight_all_day(session_factory) -> None:
+    """Idle maintenance runs overnight; EH retry must wait for extended hours."""
+    open_at = datetime(2026, 11, 5, 10, 0, tzinfo=ET)
+    overnight = datetime(2026, 11, 5, 21, 0, tzinfo=ET)
+    risk = RiskManager(make_risk_config(trading_window_enabled=True, ck_portfolio_usd=10_000.0))
+    broker = MagicMock()
+    broker.buy_limit_at_ask = AsyncMock(
+        return_value=BrokerOrderResult(
+            status="failed",
+            simulation=False,
+            error_message="broker_reject_session",
+            raw_response={"error": "broker_reject_session"},
+        )
+    )
+    settings = Settings(
+        simulation_mode=False,
+        enable_live_trading=True,
+        broker_backend="mock",
+        trading_window_enabled=True,
+        defer_outside_market_hours=True,
+        order_extended_hours=True,
+        order_execution_mode="limit_at_ask",
+        ck_portfolio_usd=10_000.0,
+    )
+    manager = AccountManager(
+        config=AccountManagerConfig(id="individual", robinhood_account="individual"),
+        settings=settings,
+        broker=broker,
+        risk_manager=risk,
+        session_factory=session_factory,
+        logger=logging.getLogger("test"),
+    )
+
+    with session_factory() as db:
+        tweet = Tweet(
+            tweet_id="overnight-eh-1",
+            account="CKCapitalxx",
+            text="Added $NFLX with a 3% position at $67.23",
+            posted_at=open_at,
+            fetched_at=open_at,
+        )
+        db.add(tweet)
+        db.commit()
+        db.refresh(tweet)
+        tweet_pk = tweet.id
+
+    ingested = IngestedTweet(
+        tweet_pk=tweet_pk,
+        tweet_id="overnight-eh-1",
+        account="CKCapitalxx",
+        text="Added $NFLX with a 3% position at $67.23",
+        posted_at=open_at,
+        fetched_at=open_at,
+        is_reply=False,
+        is_retweet=False,
+    )
+    signal = TradeSignal(
+        source_tweet_id="overnight-eh-1",
+        ticker="NFLX",
+        action=SignalAction.BUY,
+        raw_text="Added $NFLX with a 3% position at $67.23",
+        portfolio_allocation_pct=3.0,
+        confidence=0.9,
+        strength="medium",
+        score=4,
+    )
+    day = await manager.evaluate_and_execute(signal, ingested, as_of=open_at)
+    assert day.parsed_signal_id is not None
+    with session_factory() as db:
+        row = db.get(ParsedSignal, day.parsed_signal_id)
+        assert row is not None
+        assert row.deferred_status == DEFERRED_EH_RETRY
+
+    assert await manager.release_queued_signals(now=overnight) == 0
+    broker.buy_limit_at_ask.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_premarket_places_instead_of_queue(session_factory) -> None:
+    """Inside bot-active extended hours, place immediately (do not defer)."""
+    premarket = datetime(2026, 11, 5, 8, 0, tzinfo=ET)
+    risk = RiskManager(make_risk_config(trading_window_enabled=True, ck_portfolio_usd=10_000.0))
+    broker = MagicMock()
+    broker.buy_limit_at_ask = AsyncMock(
+        return_value=BrokerOrderResult(
+            status="simulated",
+            order_id="sim-pm",
+            simulation=True,
+            quantity=1.0,
+            raw_response={},
+        )
+    )
+    settings = Settings(
+        simulation_mode=True,
+        enable_live_trading=False,
+        broker_backend="mock",
+        trading_window_enabled=True,
+        defer_outside_market_hours=True,
+        order_execution_mode="limit_at_ask",
+        ck_portfolio_usd=10_000.0,
+    )
+    manager = AccountManager(
+        config=AccountManagerConfig(id="individual", robinhood_account="individual"),
+        settings=settings,
+        broker=broker,
+        risk_manager=risk,
+        session_factory=session_factory,
+        logger=logging.getLogger("test"),
+    )
+
+    with session_factory() as db:
+        tweet = Tweet(
+            tweet_id="premarket-place-1",
+            account="CKCapitalxx",
+            text="Added $NFLX with a 3% position at $67.23",
+            posted_at=premarket,
+            fetched_at=premarket,
+        )
+        db.add(tweet)
+        db.commit()
+        db.refresh(tweet)
+        tweet_pk = tweet.id
+
+    ingested = IngestedTweet(
+        tweet_pk=tweet_pk,
+        tweet_id="premarket-place-1",
+        account="CKCapitalxx",
+        text="Added $NFLX with a 3% position at $67.23",
+        posted_at=premarket,
+        fetched_at=premarket,
+        is_reply=False,
+        is_retweet=False,
+    )
+    signal = TradeSignal(
+        source_tweet_id="premarket-place-1",
+        ticker="NFLX",
+        action=SignalAction.BUY,
+        raw_text="Added $NFLX with a 3% position at $67.23",
+        portfolio_allocation_pct=3.0,
+        confidence=0.9,
+        strength="medium",
+        score=4,
+    )
+    result = await manager.evaluate_and_execute(signal, ingested, as_of=premarket)
+    assert result.allowed is True
+    assert result.rejection_reason is None
+    broker.buy_limit_at_ask.assert_awaited()
+
+
 def test_eh_retry_skip_markers() -> None:
     from app.services.account_manager import _should_schedule_eh_retry
 
