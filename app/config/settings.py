@@ -21,7 +21,7 @@ class Settings(BaseSettings):
 
     target_account: str = "CKCapitalxx"
     poll_interval_seconds: int = 60
-    # When the trading window is on, skip X fetches outside Mon–Fri 9:30–16:00 ET.
+    # When the trading window is on, skip X fetches outside Mon–Fri 7:00–20:00 ET.
     poll_only_during_market_hours: bool = True
     dashboard_positions_refresh_seconds: int = 300
     fetch_limit: int = 20
@@ -99,11 +99,15 @@ class Settings(BaseSettings):
     # Preferred TIF for whole-share orders. Fractional qty always forces gfd
     # (Robinhood rejects GTC on fractional equity orders).
     order_time_in_force: Literal["gtc", "gfd"] = "gtc"
-    # Allow Robinhood to fill outside regular hours when the session is open.
+    # Allow Robinhood non-regular sessions (extended + 24 Hour Market / all_day).
     order_extended_hours: bool = True
     # Phase 2: paper stops by default; flip true only after you validate fills.
     enable_live_stop_orders: bool = False
     trading_window_enabled: bool = True
+    # Queue BUY/SELL outside bot-active hours (Mon–Fri 7:00–20:00 ET). Inside that
+    # window we place with the live RH session (regular / extended). Overnight ATS
+    # is not actively polled. RTH hard-fails can still get one EH retry.
+    defer_outside_market_hours: bool = True
     us_symbols_only: bool = True
     max_trades_per_ticker_per_day: int = 1
     daily_limit_counts_simulation: bool = False

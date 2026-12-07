@@ -4,18 +4,25 @@ import asyncio
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.config.account_managers import AccountManagerConfig
 from app.config.settings import Settings
 from app.execution.broker import Broker
 from app.execution.holdings import BrokerHolding
 from app.execution.robinhood_broker import RobinhoodBroker
-from app.models.db_models import OpenStopOrder, ParsedSignal, SignalAction
+from app.models.db_models import OpenStopOrder, ParsedSignal, SignalAction, Tweet
 from app.models.schemas import BrokerOrderResult, IngestedTweet, TradeSignal
+from app.parsing.buy_conviction import BuyConviction, infer_buy_conviction
+from app.risk.market_hours import (
+    is_within_bot_active_hours,
+    is_within_regular_market_hours,
+    next_bot_active_open,
+    next_extended_session_end_after,
+)
 from app.risk.risk_manager import RiskManager
 from app.risk.sell_sizing import SellOrderSizing, resolve_sell_order
 from app.services.stop_orders import (
@@ -28,6 +35,29 @@ from app.services.stop_orders import (
 from app.services.trade_recorder import create_trade_record
 from app.services.trade_status import TradeStatusSync, trade_is_terminal
 from app.services.alerts import AlertService
+
+QUEUED_FOR_MARKET_OPEN = "queued_for_market_open"
+QUEUED_FOR_EXTENDED_HOURS_RETRY = "queued_for_extended_hours_retry"
+DEFERRED_QUEUED = "queued"
+DEFERRED_EH_RETRY = "eh_retry"
+DEFERRED_RELEASED = "released"
+DEFERRED_EXPIRED = "expired"
+
+# On deferred release, keep the row queued when these transient reasons fire.
+_DEFERRED_RETRYABLE_PREFIXES = (
+    "insufficient_cash",
+    "insufficient_cash_data",
+    "cooldown_active:",
+    "holding_unavailable",
+    "outside_market_hours",
+)
+
+_HARD_BROKER_FAIL_STATUSES = frozenset({"failed", "rejected"})
+_EH_RETRY_SKIP_ERROR_MARKERS = (
+    "holding_unavailable",
+    "missing_sell_quantity",
+    "below_minimum_notional",
+)
 
 
 @dataclass(slots=True)
@@ -136,7 +166,34 @@ class AccountManager:
                 holding=holding,
                 as_of=risk_as_of,
                 admin_override=admin_override,
+                exclude_parsed_signal_id=reuse_parsed_signal_id,
             )
+            # Queue outside bot-active hours (Mon–Fri 7:00–20:00 ET). Inside that
+            # window place with the live RH session (regular / extended).
+            session_clock = as_of if as_of is not None else datetime.now(timezone.utc)
+            outside_bot_hours = (
+                self.settings.trading_window_enabled
+                and not is_within_bot_active_hours(session_clock)
+            )
+            should_queue = (
+                outside_bot_hours
+                and self.settings.defer_outside_market_hours
+                and signal.action in {SignalAction.BUY, SignalAction.SELL}
+                and reuse_parsed_signal_id is None
+                and not admin_override
+            )
+            rejection_reason = None if risk_result.allowed else risk_result.reason
+            deferred_status = None
+            deferred_expires_at = None
+            if should_queue:
+                rejection_reason = QUEUED_FOR_MARKET_OPEN
+                deferred_status = DEFERRED_QUEUED
+                # Expire at 8:00 PM ET on the next bot-active day.
+                wake = next_bot_active_open(session_clock)
+                deferred_expires_at = next_extended_session_end_after(wake).astimezone(
+                    timezone.utc
+                )
+
             if reuse_parsed_signal_id is not None:
                 parsed_signal = db.execute(
                     select(ParsedSignal).where(ParsedSignal.id == reuse_parsed_signal_id)
@@ -154,10 +211,36 @@ class AccountManager:
                 parsed_signal.score = signal.score
                 parsed_signal.raw_text = signal.raw_text
                 parsed_signal.suggested_trade_usd = signal.suggested_trade_usd
-                parsed_signal.rejection_reason = None if risk_result.allowed else risk_result.reason
                 parsed_signal.target_portfolio_pct = signal.target_portfolio_pct
+                parsed_signal.portfolio_allocation_pct = signal.portfolio_allocation_pct
+                parsed_signal.sell_fraction = signal.sell_fraction
+                parsed_signal.sell_sizing_explicit = signal.sell_sizing_explicit
+                parsed_signal.buy_conviction = (
+                    signal.buy_conviction.value if signal.buy_conviction is not None else None
+                )
                 parsed_signal.needs_review = False
                 parsed_signal.review_reason = None
+                if should_queue:
+                    parsed_signal.rejection_reason = QUEUED_FOR_MARKET_OPEN
+                    parsed_signal.deferred_status = DEFERRED_QUEUED
+                    parsed_signal.deferred_expires_at = deferred_expires_at
+                elif risk_result.allowed:
+                    parsed_signal.rejection_reason = None
+                    # Keep queued/eh_retry until the broker place succeeds (or EH
+                    # is scheduled). Marking released here left failed places as
+                    # "released" with a null rejection_reason.
+                else:
+                    parsed_signal.rejection_reason = rejection_reason
+                    prior_deferred = parsed_signal.deferred_status
+                    if prior_deferred == DEFERRED_QUEUED:
+                        if _is_deferred_retryable(rejection_reason):
+                            # Keep queued so the next open/maintenance pass retries.
+                            parsed_signal.deferred_status = DEFERRED_QUEUED
+                        else:
+                            parsed_signal.deferred_status = None
+                    elif prior_deferred == DEFERRED_EH_RETRY:
+                        # One EH attempt only — do not re-queue after another risk fail.
+                        parsed_signal.deferred_status = None
                 parsed_signal_id = parsed_signal.id
                 db.commit()
             else:
@@ -171,11 +254,19 @@ class AccountManager:
                     score=signal.score,
                     raw_text=signal.raw_text,
                     suggested_trade_usd=signal.suggested_trade_usd,
-                    rejection_reason=None if risk_result.allowed else risk_result.reason,
+                    rejection_reason=rejection_reason,
                     watch_conviction=(
                         signal.watch_conviction.value if signal.watch_conviction is not None else None
                     ),
+                    buy_conviction=(
+                        signal.buy_conviction.value if signal.buy_conviction is not None else None
+                    ),
                     target_portfolio_pct=signal.target_portfolio_pct,
+                    portfolio_allocation_pct=signal.portfolio_allocation_pct,
+                    sell_fraction=signal.sell_fraction,
+                    sell_sizing_explicit=signal.sell_sizing_explicit,
+                    deferred_status=deferred_status,
+                    deferred_expires_at=deferred_expires_at,
                     needs_review=signal.needs_review,
                     review_reason=signal.review_reason,
                     manager_id=self.id,
@@ -184,6 +275,28 @@ class AccountManager:
                 db.flush()
                 parsed_signal_id = parsed_signal.id
                 db.commit()
+
+            if should_queue:
+                self.logger.info(
+                    "signal_queued_for_market_open",
+                    extra={
+                        "event_type": "signal_queued",
+                        "manager_id": self.id,
+                        "tweet_id": tweet.tweet_id,
+                        "ticker": signal.ticker,
+                        "action": signal.action.value,
+                        "expires_at": deferred_expires_at.isoformat()
+                        if deferred_expires_at
+                        else None,
+                        "portfolio_allocation_pct": signal.portfolio_allocation_pct,
+                    },
+                )
+                return ManagerExecutionResult(
+                    manager_id=self.id,
+                    parsed_signal_id=parsed_signal_id,
+                    allowed=False,
+                    rejection_reason=QUEUED_FOR_MARKET_OPEN,
+                )
 
             if not risk_result.allowed:
                 if signal.action not in {SignalAction.IGNORE, SignalAction.WATCH}:
@@ -373,6 +486,47 @@ class AccountManager:
                     },
                     key=f"fail:{self.id}:{tweet.tweet_id}",
                 )
+
+        # Day-first policy: hard broker fail during RTH → one EH retry after close.
+        # Gate on risk_as_of (same clock as the day-session attempt). TTL uses
+        # wall-clock so catch-up of an older RTH tweet gets tonight's EH window
+        # instead of an already-expired tweet-time end. Uses refreshed trade
+        # status when available (covers rejected-after-submit).
+        terminal_status = order_result_status or order_result.status
+        wall_now = datetime.now(timezone.utc)
+        eh_scheduled = False
+        if (
+            signal.action in {SignalAction.BUY, SignalAction.SELL}
+            and _should_schedule_eh_retry(order_result, terminal_status=terminal_status)
+            and self.settings.order_extended_hours
+            and is_within_regular_market_hours(risk_as_of)
+        ):
+            eh_scheduled = self._schedule_extended_hours_retry(
+                parsed_signal_id,
+                now=wall_now,
+            )
+            if eh_scheduled:
+                self.logger.info(
+                    "signal_queued_for_extended_hours_retry",
+                    extra={
+                        "event_type": "signal_queued",
+                        "manager_id": self.id,
+                        "tweet_id": tweet.tweet_id,
+                        "ticker": signal.ticker,
+                        "action": signal.action.value,
+                        "parsed_signal_id": parsed_signal_id,
+                        "status": terminal_status,
+                        "error": order_result.error_message,
+                    },
+                )
+
+        terminal = (terminal_status or "").lower()
+        place_ok = terminal not in _HARD_BROKER_FAIL_STATUSES
+        self._finalize_deferred_after_place(
+            parsed_signal_id,
+            success=place_ok,
+            eh_scheduled=eh_scheduled,
+        )
 
         if order_result.status != "failed" and signal.ticker:
             with self.session_factory() as db:
@@ -655,6 +809,200 @@ class AccountManager:
             rejection_reason="stopped_out_no_open_stop",
         )
 
+    async def release_queued_signals(self, *, now: datetime | None = None) -> int:
+        """Release deferred BUY/SELL rows.
+
+        - ``queued``: place once bot-active hours open (Mon–Fri 7:00–20:00 ET).
+        - ``eh_retry``: after a hard day-session fail, place once outside RTH
+          with extended hours (never during RTH — RH rejects that mismatch).
+
+        Past-due queues are expired even when the session is closed. Returns how
+        many queued rows were released, retried, or expired.
+        """
+        if self._paused or not self.config.enabled:
+            return 0
+
+        moment = now or datetime.now(timezone.utc)
+        bot_active = (
+            not self.settings.trading_window_enabled
+            or is_within_bot_active_hours(moment)
+        )
+        outside_rth = not is_within_regular_market_hours(moment)
+
+        with self.session_factory() as db:
+            rows = (
+                db.execute(
+                    select(ParsedSignal)
+                    .options(selectinload(ParsedSignal.tweet))
+                    .where(
+                        ParsedSignal.manager_id == self.id,
+                        ParsedSignal.deferred_status.in_(
+                            [DEFERRED_QUEUED, DEFERRED_EH_RETRY]
+                        ),
+                        ParsedSignal.action.in_([SignalAction.BUY, SignalAction.SELL]),
+                    )
+                    .order_by(ParsedSignal.created_at.asc())
+                )
+                .scalars()
+                .all()
+            )
+            pending = [
+                (row.id, row.deferred_status, row.deferred_expires_at, row.tweet)
+                for row in rows
+            ]
+
+        handled = 0
+        for signal_id, deferred_status, expires_at, tweet_row in pending:
+            if expires_at is not None:
+                expires = expires_at
+                if expires.tzinfo is None:
+                    expires = expires.replace(tzinfo=timezone.utc)
+                if moment >= expires:
+                    self._expire_queued_signal(signal_id, expected_status=deferred_status)
+                    handled += 1
+                    continue
+
+            if tweet_row is None:
+                continue
+
+            if deferred_status == DEFERRED_QUEUED:
+                if not self.settings.defer_outside_market_hours:
+                    continue
+                # Release during bot-active hours (Mon–Fri 7:00–20:00 ET).
+                if not bot_active:
+                    continue
+            elif deferred_status == DEFERRED_EH_RETRY:
+                if not self.settings.order_extended_hours:
+                    continue
+                # One EH retry only in Mon–Fri extended windows (7–9:30 / 16–20).
+                # Idle maintenance still runs overnight; do not place all_day ATS.
+                # Robinhood also rejects extendedHours=true during RTH.
+                if not bot_active or not outside_rth:
+                    continue
+            else:
+                continue
+
+            signal = self._trade_signal_from_parsed(signal_id)
+            if signal is None:
+                continue
+            ingested = _ingested_from_tweet(tweet_row)
+            # EH retry follows a hard-failed day trade on the same tweet/ticker;
+            # skip duplicate/daily guards so the one fallback can place.
+            await self.evaluate_and_execute(
+                signal,
+                ingested,
+                as_of=moment,
+                reuse_parsed_signal_id=signal_id,
+                admin_override=(deferred_status == DEFERRED_EH_RETRY),
+            )
+            handled += 1
+        return handled
+
+    def _finalize_deferred_after_place(
+        self,
+        parsed_signal_id: int,
+        *,
+        success: bool,
+        eh_scheduled: bool,
+    ) -> None:
+        """Mark deferred rows released only after a successful place."""
+        with self.session_factory() as db:
+            row = db.get(ParsedSignal, parsed_signal_id)
+            if row is None:
+                return
+            if row.deferred_status not in {DEFERRED_QUEUED, DEFERRED_EH_RETRY}:
+                return
+            if success:
+                row.deferred_status = DEFERRED_RELEASED
+                row.rejection_reason = None
+            elif eh_scheduled:
+                return
+            else:
+                row.deferred_status = None
+            db.commit()
+
+    def _schedule_extended_hours_retry(
+        self,
+        parsed_signal_id: int,
+        *,
+        now: datetime | None = None,
+    ) -> bool:
+        """Mark a day-session hard fail for one after-hours place attempt."""
+        moment = now or datetime.now(timezone.utc)
+        with self.session_factory() as db:
+            row = db.get(ParsedSignal, parsed_signal_id)
+            if row is None:
+                return False
+            if row.deferred_status == DEFERRED_EH_RETRY:
+                return False
+            if row.action not in {SignalAction.BUY, SignalAction.SELL}:
+                return False
+            row.deferred_status = DEFERRED_EH_RETRY
+            row.rejection_reason = QUEUED_FOR_EXTENDED_HOURS_RETRY
+            row.deferred_expires_at = next_extended_session_end_after(moment).astimezone(
+                timezone.utc
+            )
+            db.commit()
+        return True
+
+    def _expire_queued_signal(
+        self,
+        parsed_signal_id: int,
+        *,
+        expected_status: str | None = None,
+    ) -> None:
+        with self.session_factory() as db:
+            row = db.get(ParsedSignal, parsed_signal_id)
+            if row is None:
+                return
+            if expected_status is not None and row.deferred_status != expected_status:
+                return
+            if row.deferred_status not in {DEFERRED_QUEUED, DEFERRED_EH_RETRY}:
+                return
+            row.deferred_status = DEFERRED_EXPIRED
+            row.rejection_reason = "deferred_expired"
+            db.commit()
+        self.logger.info(
+            "deferred_signal_expired",
+            extra={
+                "event_type": "signal_queued",
+                "manager_id": self.id,
+                "parsed_signal_id": parsed_signal_id,
+            },
+        )
+
+    def _trade_signal_from_parsed(self, parsed_signal_id: int) -> TradeSignal | None:
+        with self.session_factory() as db:
+            row = db.get(ParsedSignal, parsed_signal_id)
+            if row is None:
+                return None
+            buy_conviction = None
+            if row.action == SignalAction.BUY:
+                if row.buy_conviction:
+                    try:
+                        buy_conviction = BuyConviction(row.buy_conviction)
+                    except ValueError:
+                        buy_conviction = None
+                if buy_conviction is None and row.raw_text:
+                    buy_conviction = infer_buy_conviction(row.raw_text)
+            return TradeSignal(
+                source_tweet_id=row.source_tweet_id,
+                ticker=row.ticker,
+                action=row.action,
+                confidence=row.confidence,
+                strength=row.strength,
+                score=row.score,
+                raw_text=row.raw_text,
+                suggested_trade_usd=row.suggested_trade_usd,
+                portfolio_allocation_pct=row.portfolio_allocation_pct,
+                sell_fraction=row.sell_fraction,
+                target_portfolio_pct=row.target_portfolio_pct,
+                sell_sizing_explicit=bool(row.sell_sizing_explicit),
+                buy_conviction=buy_conviction,
+                needs_review=bool(row.needs_review),
+                review_reason=row.review_reason,
+            )
+
     async def record_watch(
         self,
         signal: TradeSignal,
@@ -801,3 +1149,52 @@ class AccountManager:
             )
             return None
         return holding
+
+
+def _is_deferred_retryable(reason: str | None) -> bool:
+    if not reason:
+        return False
+    return any(reason == prefix or reason.startswith(prefix) for prefix in _DEFERRED_RETRYABLE_PREFIXES)
+
+
+def _eh_retry_error_allowed(order_result: BrokerOrderResult) -> bool:
+    """False for fails that extended hours cannot fix (no position, bad size, …)."""
+    blob = " ".join(
+        str(part)
+        for part in (
+            order_result.error_message,
+            order_result.raw_response,
+        )
+        if part
+    ).lower()
+    return not any(marker in blob for marker in _EH_RETRY_SKIP_ERROR_MARKERS)
+
+
+def _should_schedule_eh_retry(
+    order_result: BrokerOrderResult,
+    *,
+    terminal_status: str | None = None,
+) -> bool:
+    """True when a day-session broker hard-fail is worth one extended-hours retry.
+
+    ``terminal_status`` may come from a post-submit status refresh (e.g. rejected
+    after Robinhood accepted an order id) while ``order_result.status`` is still
+    ``submitted``.
+    """
+    status = terminal_status or order_result.status
+    if status not in _HARD_BROKER_FAIL_STATUSES:
+        return False
+    return _eh_retry_error_allowed(order_result)
+
+
+def _ingested_from_tweet(tweet: Tweet) -> IngestedTweet:
+    return IngestedTweet(
+        tweet_pk=tweet.id,
+        tweet_id=tweet.tweet_id,
+        account=tweet.account,
+        text=tweet.text,
+        posted_at=tweet.posted_at,
+        fetched_at=tweet.fetched_at,
+        is_reply=tweet.is_reply,
+        is_retweet=tweet.is_retweet,
+    )

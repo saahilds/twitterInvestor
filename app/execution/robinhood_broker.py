@@ -21,7 +21,7 @@ from app.execution.holdings import (
 from app.execution.order_details import enrich_broker_order_result
 from app.execution.robinhood_session import RobinhoodSessionManager
 from app.models.schemas import BrokerOrderResult
-from app.risk.market_hours import is_within_regular_market_hours
+from app.risk.market_hours import TradingSession, trading_session
 
 try:
     from robin_stocks import robinhood as rh
@@ -395,17 +395,25 @@ class RobinhoodBroker:
             raise ValueError(f"invalid_ask_price:{symbol}")
 
         quantity = round(amount_usd / ask, 6)
+        market_hours, extended = self._session_order_flags()
+        # Extended + 24H sessions are whole-share only on Robinhood.
+        if market_hours != TradingSession.REGULAR.value:
+            quantity = float(int(quantity))
         if quantity <= 0:
             raise ValueError("below_minimum_notional")
 
         limit_price = rh.stocks.round_price(ask)
-        response = rh.orders.order_buy_limit(
+        # order_buy_limit omits market_hours (defaults to regular_hours) which
+        # mismatches extendedHours=true — call order() with an explicit session.
+        response = rh.orders.order(
             symbol=symbol,
             quantity=quantity,
+            side="buy",
             limitPrice=limit_price,
             account_number=self._account_number,
             timeInForce=self._time_in_force(quantity=quantity),
-            extendedHours=self._extended_hours(),
+            extendedHours=extended,
+            market_hours=market_hours,
         )
 
         order_id = None
@@ -484,11 +492,19 @@ class RobinhoodBroker:
         return {"response": response}
 
     def _submit_sell_order(self, ticker: str, quantity: float) -> dict:
+        market_hours, extended = self._session_order_flags()
+        qty = float(quantity)
+        if market_hours != TradingSession.REGULAR.value:
+            qty = float(int(qty))
+            if qty <= 0:
+                raise ValueError("below_minimum_notional")
         response = rh.orders.order_sell_fractional_by_quantity(
             symbol=ticker,
-            quantity=quantity,
+            quantity=qty,
             account_number=self._account_number,
-            timeInForce=self._time_in_force(quantity=quantity),
+            timeInForce=self._time_in_force(quantity=qty),
+            extendedHours=extended,
+            market_hours=market_hours,
         )
         if isinstance(response, dict):
             return response
@@ -601,13 +617,21 @@ class RobinhoodBroker:
             return "gfd"
         return value
 
-    def _extended_hours(self) -> bool:
-        """Whether to submit with Robinhood extendedHours=true.
+    def _session_order_flags(self) -> tuple[str, bool]:
+        """Return ``(market_hours, extended_hours)`` matched for Robinhood.
 
-        During regular hours Robinhood rejects ``extendedHours=true`` with
-        ``Extended hours and market hours mismatch.`` Only request extended
-        hours when the setting allows it *and* we are outside RTH.
+        Robinhood rejects mismatched pairs (e.g. extendedHours=true with
+        market_hours=regular_hours). Outside the 23/5 week we still fall back
+        to regular_hours / false so queued releases at the open stay valid.
         """
         if not bool(getattr(self.settings, "order_extended_hours", True)):
-            return False
-        return not is_within_regular_market_hours()
+            return TradingSession.REGULAR.value, False
+        session = trading_session()
+        if session == TradingSession.CLOSED:
+            # Caller should have deferred; keep a safe regular-hours payload.
+            return TradingSession.REGULAR.value, False
+        return session.value, session != TradingSession.REGULAR
+
+    def _extended_hours(self) -> bool:
+        """Whether to submit with Robinhood extendedHours=true."""
+        return self._session_order_flags()[1]

@@ -13,12 +13,14 @@ from app.testing.risk_config import make_risk_config
 
 
 def test_broker_defaults_to_gtc_and_respects_extended_hours_setting(monkeypatch) -> None:
+    from app.risk.market_hours import TradingSession
+
     settings = Settings(order_time_in_force="gtc", order_extended_hours=True)
     broker = RobinhoodBroker(settings=settings, logger=logging.getLogger("test"))
     assert broker._time_in_force() == "gtc"
     monkeypatch.setattr(
-        "app.execution.robinhood_broker.is_within_regular_market_hours",
-        lambda moment=None: False,
+        "app.execution.robinhood_broker.trading_session",
+        lambda moment=None: TradingSession.EXTENDED,
     )
     assert broker._extended_hours() is True
     settings_off = Settings(order_extended_hours=False)
@@ -35,23 +37,60 @@ def test_fractional_quantity_forces_gfd_tif() -> None:
 
 
 def test_extended_hours_false_during_regular_session(monkeypatch) -> None:
+    from app.risk.market_hours import TradingSession
+
     settings = Settings(order_extended_hours=True)
     broker = RobinhoodBroker(settings=settings, logger=logging.getLogger("test"))
     monkeypatch.setattr(
-        "app.execution.robinhood_broker.is_within_regular_market_hours",
-        lambda moment=None: True,
+        "app.execution.robinhood_broker.trading_session",
+        lambda moment=None: TradingSession.REGULAR,
     )
     assert broker._extended_hours() is False
+    assert broker._session_order_flags() == ("regular_hours", False)
 
 
 def test_extended_hours_true_outside_regular_when_enabled(monkeypatch) -> None:
+    from app.risk.market_hours import TradingSession
+
     settings = Settings(order_extended_hours=True)
     broker = RobinhoodBroker(settings=settings, logger=logging.getLogger("test"))
     monkeypatch.setattr(
-        "app.execution.robinhood_broker.is_within_regular_market_hours",
-        lambda moment=None: False,
+        "app.execution.robinhood_broker.trading_session",
+        lambda moment=None: TradingSession.ALL_DAY,
     )
     assert broker._extended_hours() is True
+    assert broker._session_order_flags() == ("all_day_hours", True)
+
+
+def test_submit_sell_order_passes_extended_hours(monkeypatch) -> None:
+    """Non-regular sells must set matching extendedHours + market_hours."""
+    from types import SimpleNamespace
+
+    from app.risk.market_hours import TradingSession
+
+    settings = Settings(order_extended_hours=True)
+    broker = RobinhoodBroker(settings=settings, logger=logging.getLogger("test"))
+    monkeypatch.setattr(
+        "app.execution.robinhood_broker.trading_session",
+        lambda moment=None: TradingSession.EXTENDED,
+    )
+    captured: dict = {}
+
+    def fake_sell(**kwargs):
+        captured.update(kwargs)
+        return {"id": "sell-1"}
+
+    monkeypatch.setattr(
+        "app.execution.robinhood_broker.rh",
+        SimpleNamespace(orders=SimpleNamespace(order_sell_fractional_by_quantity=fake_sell)),
+    )
+    broker._account_number = "acct"
+    result = broker._submit_sell_order("NFLX", 1.5)
+    assert result == {"id": "sell-1"}
+    assert captured.get("extendedHours") is True
+    assert captured.get("market_hours") == "extended_hours"
+    assert captured.get("symbol") == "NFLX"
+    assert captured.get("quantity") == 1.0  # whole shares outside regular
 
 
 def test_risk_allows_outside_rth_when_extended_hours_enabled(db_session) -> None:
