@@ -4,15 +4,19 @@ from zoneinfo import ZoneInfo
 
 from app.risk.market_hours import (
     US_EASTERN,
+    TradingSession,
     extended_chart_bounds_for_date,
     idle_sleep_seconds,
     is_within_extended_chart_hours,
     is_within_regular_market_hours,
+    is_within_tradable_hours,
     next_extended_session_end_after,
     next_full_session_close_after,
     next_regular_session_open,
+    next_tradable_open,
     seconds_until_regular_market_open,
     should_poll_x_feed,
+    trading_session,
 )
 
 ET = US_EASTERN
@@ -55,43 +59,59 @@ def test_extended_chart_overnight_excluded() -> None:
     assert not is_within_extended_chart_hours(moment)
 
 
-def test_x_feed_polls_only_during_regular_session() -> None:
-    closed = datetime(2026, 5, 20, 8, 0, tzinfo=ET)
+def test_trading_session_23_5_windows() -> None:
+    assert trading_session(datetime(2026, 12, 7, 10, 0, tzinfo=ET)) == TradingSession.REGULAR
+    assert trading_session(datetime(2026, 12, 7, 8, 0, tzinfo=ET)) == TradingSession.EXTENDED
+    assert trading_session(datetime(2026, 12, 7, 17, 0, tzinfo=ET)) == TradingSession.EXTENDED
+    assert trading_session(datetime(2026, 12, 7, 21, 0, tzinfo=ET)) == TradingSession.ALL_DAY
+    assert trading_session(datetime(2026, 12, 8, 2, 0, tzinfo=ET)) == TradingSession.ALL_DAY
+    # Sun Dec 6 2026 9 PM — 23/5 week open.
+    assert trading_session(datetime(2026, 12, 6, 21, 0, tzinfo=ET)) == TradingSession.ALL_DAY
+    assert trading_session(datetime(2026, 12, 6, 19, 0, tzinfo=ET)) == TradingSession.CLOSED
+    assert trading_session(datetime(2026, 12, 4, 21, 0, tzinfo=ET)) == TradingSession.CLOSED  # Fri 9 PM
+    assert trading_session(datetime(2026, 12, 4, 19, 0, tzinfo=ET)) == TradingSession.EXTENDED  # Fri 7 PM
+
+
+def test_x_feed_polls_during_23_5_week() -> None:
+    premarket = datetime(2026, 5, 20, 8, 0, tzinfo=ET)
     open_ = datetime(2026, 5, 20, 10, 0, tzinfo=ET)
-    assert not should_poll_x_feed(
+    saturday = datetime(2026, 5, 23, 12, 0, tzinfo=ET)
+    assert should_poll_x_feed(
         trading_window_enabled=True,
         poll_only_during_market_hours=True,
-        moment=closed,
+        moment=premarket,
     )
     assert should_poll_x_feed(
         trading_window_enabled=True,
         poll_only_during_market_hours=True,
         moment=open_,
     )
-    assert should_poll_x_feed(
+    assert not should_poll_x_feed(
         trading_window_enabled=True,
-        poll_only_during_market_hours=False,
-        moment=closed,
-    )
-    assert should_poll_x_feed(
-        trading_window_enabled=False,
         poll_only_during_market_hours=True,
-        moment=closed,
+        moment=saturday,
     )
+    assert is_within_tradable_hours(premarket)
+    assert not is_within_tradable_hours(saturday)
+    assert next_tradable_open(saturday) == datetime(2026, 5, 24, 20, 0, tzinfo=ET)
 
 
-def test_idle_sleep_wakes_at_the_open() -> None:
-    before_open = datetime(2026, 5, 20, 9, 29, 30, tzinfo=ET)
-    assert seconds_until_regular_market_open(before_open) == 30
+def test_idle_sleep_wakes_at_tradable_open() -> None:
+    before_rth = datetime(2026, 5, 20, 9, 29, 30, tzinfo=ET)
+    assert seconds_until_regular_market_open(before_rth) == 30
+    # Weekend gap: sleep until Sunday 8 PM ET (capped by poll interval).
+    saturday = datetime(2026, 5, 23, 12, 0, tzinfo=ET)
     assert (
         idle_sleep_seconds(
             poll_interval_seconds=60,
             feed_should_poll=False,
-            moment=before_open,
+            moment=saturday,
         )
-        == 30
+        == 60
     )
+    # Already inside the 23/5 week — no need to wait for a later open.
     overnight = datetime(2026, 5, 20, 21, 0, tzinfo=ET)
+    assert is_within_tradable_hours(overnight)
     assert (
         idle_sleep_seconds(
             poll_interval_seconds=60,

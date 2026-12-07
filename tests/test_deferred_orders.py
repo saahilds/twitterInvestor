@@ -96,8 +96,9 @@ async def test_queued_release_restores_persisted_buy_conviction(session_factory)
     """Open release must reuse queue-time conviction, not re-infer from full tweet."""
     from app.parsing.buy_conviction import BuyConviction
 
-    posted_at = datetime(2026, 11, 5, 8, 58, tzinfo=ET)
-    open_at = datetime(2026, 11, 5, 9, 35, tzinfo=ET)
+    # Fri 8 PM–Sun 8 PM is the only fully closed gap under 23/5.
+    posted_at = datetime(2026, 11, 7, 12, 0, tzinfo=ET)  # Saturday
+    open_at = datetime(2026, 11, 8, 20, 5, tzinfo=ET)  # Sunday 8:05 PM (all_day)
     risk = RiskManager(make_risk_config(trading_window_enabled=True, ck_portfolio_usd=10_000.0))
     broker = MagicMock()
     broker.buy_limit_at_ask = AsyncMock(
@@ -158,7 +159,7 @@ async def test_queued_release_restores_persisted_buy_conviction(session_factory)
         is_reply=False,
         is_retweet=False,
     )
-    queued = await manager.evaluate_and_execute(signal, ingested)
+    queued = await manager.evaluate_and_execute(signal, ingested, as_of=posted_at)
     assert queued.rejection_reason == QUEUED_FOR_MARKET_OPEN
     with session_factory() as db:
         row = db.get(ParsedSignal, queued.parsed_signal_id)
@@ -172,8 +173,9 @@ async def test_queued_release_restores_persisted_buy_conviction(session_factory)
 
 
 @pytest.mark.asyncio
-async def test_outside_hours_queues_for_open(session_factory) -> None:
-    posted_at = datetime(2026, 11, 5, 8, 58, tzinfo=ET)
+async def test_weekend_gap_queues_for_tradable_open(session_factory) -> None:
+    """Only the Fri 8 PM–Sun 8 PM gap queues; premarket/AH place in-session."""
+    posted_at = datetime(2026, 11, 7, 12, 0, tzinfo=ET)  # Saturday
     risk = RiskManager(make_risk_config(trading_window_enabled=True))
     settings = Settings(
         simulation_mode=True,
@@ -194,7 +196,7 @@ async def test_outside_hours_queues_for_open(session_factory) -> None:
 
     with session_factory() as db:
         tweet = Tweet(
-            tweet_id="premarket-1",
+            tweet_id="weekend-1",
             account="CKCapitalxx",
             text="Added $NFLX with a 3% position at $67.23",
             posted_at=posted_at,
@@ -207,7 +209,7 @@ async def test_outside_hours_queues_for_open(session_factory) -> None:
 
     ingested = IngestedTweet(
         tweet_pk=tweet_pk,
-        tweet_id="premarket-1",
+        tweet_id="weekend-1",
         account="CKCapitalxx",
         text="Added $NFLX with a 3% position at $67.23",
         posted_at=posted_at,
@@ -216,7 +218,7 @@ async def test_outside_hours_queues_for_open(session_factory) -> None:
         is_retweet=False,
     )
     signal = TradeSignal(
-        source_tweet_id="premarket-1",
+        source_tweet_id="weekend-1",
         ticker="NFLX",
         action=SignalAction.BUY,
         raw_text="Added $NFLX with a 3% position at $67.23",
@@ -226,7 +228,7 @@ async def test_outside_hours_queues_for_open(session_factory) -> None:
         score=3,
     )
 
-    result = await manager.evaluate_and_execute(signal, ingested)
+    result = await manager.evaluate_and_execute(signal, ingested, as_of=posted_at)
     assert result.allowed is False
     assert result.rejection_reason == QUEUED_FOR_MARKET_OPEN
 
@@ -235,21 +237,21 @@ async def test_outside_hours_queues_for_open(session_factory) -> None:
         assert row.deferred_status == DEFERRED_QUEUED
         assert row.portfolio_allocation_pct == 3.0
         assert row.deferred_expires_at is not None
-        expected_expiry = next_full_session_close_after(datetime.now(timezone.utc)).astimezone(
+        from app.risk.market_hours import next_tradable_open
+
+        expected_expiry = next_full_session_close_after(next_tradable_open(posted_at)).astimezone(
             timezone.utc
         )
         got = row.deferred_expires_at
         if got.tzinfo is None:
             got = got.replace(tzinfo=timezone.utc)
         assert got.astimezone(timezone.utc) == expected_expiry
-        # Late catch-up must not inherit an already-elapsed tweet-day close.
-        assert got.astimezone(timezone.utc) >= datetime.now(timezone.utc)
 
 
 @pytest.mark.asyncio
 async def test_queued_signal_releases_at_open(session_factory) -> None:
-    posted_at = datetime(2026, 11, 5, 8, 58, tzinfo=ET)
-    open_at = datetime(2026, 11, 5, 9, 35, tzinfo=ET)
+    posted_at = datetime(2026, 11, 7, 12, 0, tzinfo=ET)  # Saturday closed gap
+    open_at = datetime(2026, 11, 8, 20, 5, tzinfo=ET)  # Sunday 8:05 PM tradable
     risk = RiskManager(make_risk_config(trading_window_enabled=True, ck_portfolio_usd=10_000.0))
     broker = MagicMock()
     broker.buy_limit_at_ask = AsyncMock(
@@ -312,7 +314,7 @@ async def test_queued_signal_releases_at_open(session_factory) -> None:
         strength="medium",
         score=4,
     )
-    queued = await manager.evaluate_and_execute(signal, ingested)
+    queued = await manager.evaluate_and_execute(signal, ingested, as_of=posted_at)
     assert queued.rejection_reason == QUEUED_FOR_MARKET_OPEN
 
     handled = await manager.release_queued_signals(now=open_at)
@@ -328,8 +330,8 @@ async def test_queued_signal_releases_at_open(session_factory) -> None:
 
 @pytest.mark.asyncio
 async def test_queued_signal_expires_after_session(session_factory) -> None:
-    posted_at = datetime(2026, 11, 5, 8, 58, tzinfo=ET)
-    after_expiry = datetime(2026, 11, 5, 16, 1, tzinfo=ET)
+    posted_at = datetime(2026, 11, 7, 12, 0, tzinfo=ET)  # Saturday
+    after_expiry = datetime(2026, 11, 9, 16, 1, tzinfo=ET)  # Monday after RTH close
     risk = MagicMock()
     risk.evaluate.return_value = RiskCheckResult(allowed=False, reason="outside_market_hours")
     settings = Settings(
@@ -379,8 +381,9 @@ async def test_queued_signal_expires_after_session(session_factory) -> None:
         raw_text="Added $UBER with 2% at $71.60",
         portfolio_allocation_pct=2.0,
     )
-    queued = await manager.evaluate_and_execute(signal, ingested)
-    # Pin an elapsed TTL (queue path uses wall-clock; inject tweet-day close here).
+    queued = await manager.evaluate_and_execute(signal, ingested, as_of=posted_at)
+    assert queued.rejection_reason == QUEUED_FOR_MARKET_OPEN
+    # Pin an elapsed TTL so release expires instead of placing.
     with session_factory() as db:
         row = db.get(ParsedSignal, queued.parsed_signal_id)
         assert row is not None

@@ -99,15 +99,14 @@ class Settings(BaseSettings):
     # Preferred TIF for whole-share orders. Fractional qty always forces gfd
     # (Robinhood rejects GTC on fractional equity orders).
     order_time_in_force: Literal["gtc", "gfd"] = "gtc"
-    # Allow Robinhood to fill outside regular hours when the session is open.
+    # Allow Robinhood non-regular sessions (extended + 24 Hour Market / all_day).
     order_extended_hours: bool = True
     # Phase 2: paper stops by default; flip true only after you validate fills.
     enable_live_stop_orders: bool = False
     trading_window_enabled: bool = True
-    # Outside regular hours, queue BUY/SELL for the next open (day session first).
-    # Unreleased open-queues expire at that session's 4:00 PM ET close.
-    # If the day place hard-fails, one extended-hours retry is scheduled until 8 PM ET
-    # when ORDER_EXTENDED_HOURS is on. We prefer RTH because limit_at_ask needs a live ask.
+    # Queue BUY/SELL only when Robinhood is fully closed (Fri 8 PM–Sun 8 PM ET).
+    # During the 23/5 week we place immediately with the live session's market_hours
+    # (regular / extended / all_day). RTH hard-fails can still get one EH retry.
     defer_outside_market_hours: bool = True
     us_symbols_only: bool = True
     max_trades_per_ticker_per_day: int = 1

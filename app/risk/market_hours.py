@@ -10,8 +10,25 @@ MARKET_CLOSE = time(16, 0)
 # Extended window for balance chart / snapshots (earnings pre-market + after-hours).
 EXTENDED_CHART_OPEN = time(7, 0)
 EXTENDED_CHART_CLOSE = time(20, 0)
+# Robinhood 24 Hour Market (23/5): Sun 8:00 PM ET → Fri 8:00 PM ET.
+RH_24H_WEEK_OPEN = time(20, 0)  # Sunday start
+RH_24H_WEEK_CLOSE = time(20, 0)  # Friday end
+RH_OVERNIGHT_END = time(7, 0)  # overnight ATS → pre-market extended
 HALFTIME = time(12, 0)
 FOURTH_QUARTER = time(15, 0)
+
+
+class TradingSession(str, Enum):
+    """Robinhood equity order ``market_hours`` session.
+
+    Day/market hours are still 9:30–4:00 ET. The 23/5 product is a separate
+    ``all_day_hours`` session, not an expansion of regular hours.
+    """
+
+    REGULAR = "regular_hours"  # Mon–Fri 9:30–16:00 ET
+    EXTENDED = "extended_hours"  # Mon–Fri 7:00–9:30 and 16:00–20:00 ET
+    ALL_DAY = "all_day_hours"  # Overnight ATS inside Sun 20:00–Fri 20:00
+    CLOSED = "closed"  # Fri 20:00–Sun 20:00 (and holidays we treat as closed)
 
 
 class DigestPeriod(str, Enum):
@@ -80,6 +97,85 @@ def digests_day_bounds_utc(digest_date: str) -> tuple[datetime, datetime]:
     return start, end
 
 
+def trading_session(moment: datetime | None = None) -> TradingSession:
+    """Which Robinhood equity session is live at ``moment`` (America/New_York)."""
+    if moment is None:
+        moment = datetime.now(US_EASTERN)
+    else:
+        moment = to_eastern(moment)
+
+    weekday = moment.weekday()  # Mon=0 … Sun=6
+    current = moment.time()
+
+    # Weekend gap: Fri 20:00 ET → Sun 20:00 ET.
+    if weekday == 5:  # Saturday
+        return TradingSession.CLOSED
+    if weekday == 6 and current < RH_24H_WEEK_OPEN:  # Sunday before 8 PM
+        return TradingSession.CLOSED
+    if weekday == 4 and current >= RH_24H_WEEK_CLOSE:  # Friday from 8 PM
+        return TradingSession.CLOSED
+
+    # Inside Sun 20:00 → Fri 20:00.
+    if weekday == 6:  # Sunday 20:00+
+        return TradingSession.ALL_DAY
+    if current < RH_OVERNIGHT_END:  # Mon–Fri before 7 AM
+        return TradingSession.ALL_DAY
+    if RH_OVERNIGHT_END <= current < MARKET_OPEN:  # 7:00–9:30
+        return TradingSession.EXTENDED
+    if MARKET_OPEN <= current < MARKET_CLOSE:  # 9:30–16:00
+        return TradingSession.REGULAR
+    if MARKET_CLOSE <= current < EXTENDED_CHART_CLOSE:  # 16:00–20:00
+        return TradingSession.EXTENDED
+    # Mon–Thu 20:00+ overnight into next morning.
+    return TradingSession.ALL_DAY
+
+
+def is_within_tradable_hours(moment: datetime | None = None) -> bool:
+    """True when any Robinhood equity session is open (23/5 week, not the Fri–Sun gap)."""
+    return trading_session(moment) != TradingSession.CLOSED
+
+
+def robinhood_market_hours(moment: datetime | None = None) -> str | None:
+    """API ``market_hours`` value, or ``None`` when the market is fully closed."""
+    session = trading_session(moment)
+    if session == TradingSession.CLOSED:
+        return None
+    return session.value
+
+
+def robinhood_extended_hours_flag(moment: datetime | None = None) -> bool:
+    """Robinhood requires ``extended_hours=true`` for every non-regular session."""
+    session = trading_session(moment)
+    return session in {TradingSession.EXTENDED, TradingSession.ALL_DAY}
+
+
+def next_tradable_open(moment: datetime | None = None) -> datetime:
+    """Next instant a Robinhood equity session opens at or after ``moment``."""
+    if moment is None:
+        moment = datetime.now(US_EASTERN)
+    else:
+        moment = to_eastern(moment)
+
+    if is_within_tradable_hours(moment):
+        return moment
+
+    # Closed window is Fri 20:00 → Sun 20:00 (and Saturday).
+    candidate = datetime.combine(moment.date(), RH_24H_WEEK_OPEN, tzinfo=US_EASTERN)
+    if moment.weekday() == 6 and moment.time() < RH_24H_WEEK_OPEN:
+        return candidate
+    if moment.weekday() == 5:  # Saturday → upcoming Sunday 20:00
+        days = 1
+        return datetime.combine(moment.date() + timedelta(days=days), RH_24H_WEEK_OPEN, tzinfo=US_EASTERN)
+    if moment.weekday() == 4 and moment.time() >= RH_24H_WEEK_CLOSE:
+        # Friday after close → Sunday 20:00
+        return datetime.combine(moment.date() + timedelta(days=2), RH_24H_WEEK_OPEN, tzinfo=US_EASTERN)
+    # Fallback: next calendar Sunday 20:00
+    days = (6 - moment.weekday()) % 7
+    if days == 0 and moment.time() >= RH_24H_WEEK_OPEN:
+        days = 7
+    return datetime.combine(moment.date() + timedelta(days=days), RH_24H_WEEK_OPEN, tzinfo=US_EASTERN)
+
+
 def should_poll_x_feed(
     *,
     trading_window_enabled: bool,
@@ -89,7 +185,8 @@ def should_poll_x_feed(
     """True when the worker should load X and look for new tweets."""
     if not trading_window_enabled or not poll_only_during_market_hours:
         return True
-    return is_within_regular_market_hours(moment)
+    # Poll across the Robinhood 23/5 week (not only 9:30–16:00 RTH).
+    return is_within_tradable_hours(moment)
 
 
 def seconds_until_regular_market_open(moment: datetime | None = None) -> float:
@@ -157,11 +254,15 @@ def idle_sleep_seconds(
     feed_should_poll: bool,
     moment: datetime | None = None,
 ) -> float:
-    """How long to sleep while the X tab is parked. Wakes at the open if that is sooner."""
+    """How long to sleep while the X tab is parked. Wakes at the next tradable open if sooner."""
     interval = float(poll_interval_seconds)
     if feed_should_poll:
         return interval
-    until_open = seconds_until_regular_market_open(moment)
+    if moment is None:
+        moment = datetime.now(US_EASTERN)
+    else:
+        moment = to_eastern(moment)
+    until_open = max(0.0, (next_tradable_open(moment) - moment).total_seconds())
     if until_open <= 0:
         return interval
     return max(1.0, min(interval, until_open))

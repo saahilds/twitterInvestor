@@ -19,8 +19,10 @@ from app.models.schemas import BrokerOrderResult, IngestedTweet, TradeSignal
 from app.parsing.buy_conviction import BuyConviction, infer_buy_conviction
 from app.risk.market_hours import (
     is_within_regular_market_hours,
+    is_within_tradable_hours,
     next_extended_session_end_after,
     next_full_session_close_after,
+    next_tradable_open,
 )
 from app.risk.risk_manager import RiskManager
 from app.risk.sell_sizing import SellOrderSizing, resolve_sell_order
@@ -167,15 +169,16 @@ class AccountManager:
                 admin_override=admin_override,
                 exclude_parsed_signal_id=reuse_parsed_signal_id,
             )
-            # Prefer defer-over-extended: limit_at_ask needs a live RTH ask, so when
-            # defer_outside_market_hours is on we queue even if risk would allow
-            # extended-hours submission (order_extended_hours=true on main).
-            outside_rth = (
+            # Queue only when Robinhood is fully closed (Fri 8 PM–Sun 8 PM ET).
+            # During the 23/5 week we place in the live session (regular / extended /
+            # all_day) instead of waiting for 9:30 RTH.
+            session_clock = as_of if as_of is not None else datetime.now(timezone.utc)
+            market_fully_closed = (
                 self.settings.trading_window_enabled
-                and not is_within_regular_market_hours(risk_as_of)
+                and not is_within_tradable_hours(session_clock)
             )
             should_queue = (
-                outside_rth
+                market_fully_closed
                 and self.settings.defer_outside_market_hours
                 and signal.action in {SignalAction.BUY, SignalAction.SELL}
                 and reuse_parsed_signal_id is None
@@ -187,11 +190,12 @@ class AccountManager:
             if should_queue:
                 rejection_reason = QUEUED_FOR_MARKET_OPEN
                 deferred_status = DEFERRED_QUEUED
-                # Wall-clock TTL so late ingest/catch-up after the tweet-day close
-                # still waits for the next open instead of expiring immediately.
-                deferred_expires_at = next_full_session_close_after(
-                    datetime.now(timezone.utc)
-                ).astimezone(timezone.utc)
+                # Expire at the next RTH close after the upcoming tradable open so a
+                # Fri–Sun queue still has Monday's session to place.
+                wake = next_tradable_open(session_clock)
+                deferred_expires_at = next_full_session_close_after(wake).astimezone(
+                    timezone.utc
+                )
 
             if reuse_parsed_signal_id is not None:
                 parsed_signal = db.execute(
@@ -822,6 +826,10 @@ class AccountManager:
             return 0
 
         moment = now or datetime.now(timezone.utc)
+        tradable = (
+            not self.settings.trading_window_enabled
+            or is_within_tradable_hours(moment)
+        )
         in_rth = (
             not self.settings.trading_window_enabled
             or is_within_regular_market_hours(moment)
@@ -867,7 +875,8 @@ class AccountManager:
             if deferred_status == DEFERRED_QUEUED:
                 if not self.settings.defer_outside_market_hours:
                     continue
-                if not in_rth:
+                # Release into any open Robinhood session (23/5), not only RTH.
+                if not tradable:
                     continue
             elif deferred_status == DEFERRED_EH_RETRY:
                 if not self.settings.order_extended_hours:
