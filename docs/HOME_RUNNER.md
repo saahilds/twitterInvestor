@@ -72,7 +72,7 @@ cd C:\path\to\twitterInvestor   # or mount WSL path
 powershell -ExecutionPolicy Bypass -File scripts\runner\start_chrome.ps1 -Force
 ```
 
-On weekdays from 9:30 AM to 4:00 PM the bot starts this Chrome itself. Before 9:30, after 4:00, and on weekends the script leaves Chrome stopped unless you pass `-Force` or the 7:00 AM backfill lock is held. Log into X once in that window. The login stays in the `twitter-bot-chrome` profile across the daily quit.
+On weekdays from 7:00 AM to 8:00 PM the bot starts this Chrome itself. Outside that window and on weekends the script leaves Chrome stopped unless you pass `-Force` or the 7:00 AM backfill lock is held. Log into X once in that window. The login stays in the `twitter-bot-chrome` profile across the daily quit.
 
 Register Chrome at logon + scheduled WSL jobs:
 
@@ -107,7 +107,7 @@ Three layers keep the bot running and tell you when it is not:
 | Layer | What it does | Set up with |
 |-------|--------------|-------------|
 | systemd service + watchdog (Ubuntu) | Starts the bot on boot, restarts it on crash, restarts it when `/health` stops answering or the X feed fails 20 polls in a row (max 3 feed restarts, then one "needs you" alert) | `sudo bash scripts/runner/install_service.sh` |
-| Windows tasks | Keep the Ubuntu VM alive. Every 5 min, restart Chrome CDP + the relay if they died during market hours (Mon–Fri 9:30–4:00 ET) or while the 7 AM backfill lock is held. Overnight the task leaves Chrome stopped. | `scripts\runner\install_watchdog_tasks.ps1` |
+| Windows tasks | Keep the Ubuntu VM alive. Every 5 min, restart Chrome CDP + the relay if they died during bot-active hours (Mon–Fri 7:00–20:00 ET) or while the 7 AM backfill lock is held. Overnight the task leaves Chrome stopped. | `scripts\runner\install_watchdog_tasks.ps1` |
 | Phone alerts | Bot pushes `x_feed_down` / `x_feed_recovered` / `bot_started` / Robinhood auth alerts; watchdog pushes restarts; healthchecks.io alerts when the PC goes silent | `ALERT_WEBHOOK_URL=https://ntfy.sh/<private-topic>`, `HEARTBEAT_PING_URL=<healthchecks ping URL>` |
 
 Once the service is installed, run the bot only through it (not `start_bot.sh` / `runner/start.sh`):
@@ -154,7 +154,7 @@ uv run python -m app.cli.rh_login
 |--------------------|--------|
 | 6:00 AM | `scripts/runner/update_if_behind.sh` — pull `origin/main` only if behind |
 | 7:00 AM | `scripts/startup_backfill.sh` — backfill + resume |
-| 9:30 AM–4:00 PM | Worker starts Windows Chrome, loads X, and can trade. After 4:00 PM it quits that Chrome so the login is saved and the RAM is released. |
+| 7:00 AM–8:00 PM | Worker starts Windows Chrome, loads X, and places during extended + regular hours. After 8:00 PM it quits that Chrome so the login is saved and the RAM is released. |
 | 8:00 PM | `scripts/evening_pause.sh` — pause + digest |
 
 Manual:

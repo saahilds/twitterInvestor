@@ -18,11 +18,10 @@ from app.models.db_models import OpenStopOrder, ParsedSignal, SignalAction, Twee
 from app.models.schemas import BrokerOrderResult, IngestedTweet, TradeSignal
 from app.parsing.buy_conviction import BuyConviction, infer_buy_conviction
 from app.risk.market_hours import (
+    is_within_bot_active_hours,
     is_within_regular_market_hours,
-    is_within_tradable_hours,
+    next_bot_active_open,
     next_extended_session_end_after,
-    next_full_session_close_after,
-    next_tradable_open,
 )
 from app.risk.risk_manager import RiskManager
 from app.risk.sell_sizing import SellOrderSizing, resolve_sell_order
@@ -169,16 +168,15 @@ class AccountManager:
                 admin_override=admin_override,
                 exclude_parsed_signal_id=reuse_parsed_signal_id,
             )
-            # Queue only when Robinhood is fully closed (Fri 8 PM–Sun 8 PM ET).
-            # During the 23/5 week we place in the live session (regular / extended /
-            # all_day) instead of waiting for 9:30 RTH.
+            # Queue outside bot-active hours (Mon–Fri 7:00–20:00 ET). Inside that
+            # window place with the live RH session (regular / extended).
             session_clock = as_of if as_of is not None else datetime.now(timezone.utc)
-            market_fully_closed = (
+            outside_bot_hours = (
                 self.settings.trading_window_enabled
-                and not is_within_tradable_hours(session_clock)
+                and not is_within_bot_active_hours(session_clock)
             )
             should_queue = (
-                market_fully_closed
+                outside_bot_hours
                 and self.settings.defer_outside_market_hours
                 and signal.action in {SignalAction.BUY, SignalAction.SELL}
                 and reuse_parsed_signal_id is None
@@ -190,10 +188,9 @@ class AccountManager:
             if should_queue:
                 rejection_reason = QUEUED_FOR_MARKET_OPEN
                 deferred_status = DEFERRED_QUEUED
-                # Expire at the next RTH close after the upcoming tradable open so a
-                # Fri–Sun queue still has Monday's session to place.
-                wake = next_tradable_open(session_clock)
-                deferred_expires_at = next_full_session_close_after(wake).astimezone(
+                # Expire at 8:00 PM ET on the next bot-active day.
+                wake = next_bot_active_open(session_clock)
+                deferred_expires_at = next_extended_session_end_after(wake).astimezone(
                     timezone.utc
                 )
 
@@ -815,7 +812,7 @@ class AccountManager:
     async def release_queued_signals(self, *, now: datetime | None = None) -> int:
         """Release deferred BUY/SELL rows.
 
-        - ``queued``: place as a day order once RTH is open.
+        - ``queued``: place once bot-active hours open (Mon–Fri 7:00–20:00 ET).
         - ``eh_retry``: after a hard day-session fail, place once outside RTH
           with extended hours (never during RTH — RH rejects that mismatch).
 
@@ -826,13 +823,9 @@ class AccountManager:
             return 0
 
         moment = now or datetime.now(timezone.utc)
-        tradable = (
+        bot_active = (
             not self.settings.trading_window_enabled
-            or is_within_tradable_hours(moment)
-        )
-        in_rth = (
-            not self.settings.trading_window_enabled
-            or is_within_regular_market_hours(moment)
+            or is_within_bot_active_hours(moment)
         )
         outside_rth = not is_within_regular_market_hours(moment)
 
@@ -875,8 +868,8 @@ class AccountManager:
             if deferred_status == DEFERRED_QUEUED:
                 if not self.settings.defer_outside_market_hours:
                     continue
-                # Release into any open Robinhood session (23/5), not only RTH.
-                if not tradable:
+                # Release during bot-active hours (Mon–Fri 7:00–20:00 ET).
+                if not bot_active:
                     continue
             elif deferred_status == DEFERRED_EH_RETRY:
                 if not self.settings.order_extended_hours:

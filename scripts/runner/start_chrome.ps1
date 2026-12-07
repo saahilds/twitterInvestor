@@ -28,15 +28,16 @@ $EnvFile = Join-Path $RepoRoot ".env"
 $RelayPort = 9223
 $ChromePort = 9222
 
-function Test-RegularMarketHours {
-    # Same window as app/risk/market_hours.py: Mon-Fri 9:30-16:00 America/New_York.
+function Test-BotActiveHours {
+    # Same window as app/risk/market_hours.is_within_bot_active_hours:
+    # Mon-Fri 7:00-20:00 America/New_York (extended + RTH; no overnight).
     $eastern = [TimeZoneInfo]::FindSystemTimeZoneById("Eastern Standard Time")
     $now = [TimeZoneInfo]::ConvertTime([DateTimeOffset]::UtcNow, $eastern)
     if ($now.DayOfWeek -eq [DayOfWeek]::Saturday -or $now.DayOfWeek -eq [DayOfWeek]::Sunday) {
         return $false
     }
     $minutes = $now.Hour * 60 + $now.Minute
-    return ($minutes -ge (9 * 60 + 30)) -and ($minutes -lt (16 * 60))
+    return ($minutes -ge (7 * 60)) -and ($minutes -lt (20 * 60))
 }
 
 function Get-BackfillLockPath {
@@ -65,8 +66,8 @@ function Test-BackfillLockFresh {
 
 # The 5-minute watchdog calls this script all night. Starting Chrome then
 # undoes the after-hours quit and keeps the fan running.
-if (-not $Force -and -not (Test-RegularMarketHours) -and -not (Test-BackfillLockFresh)) {
-    Write-Host "Outside market hours; leaving bot Chrome stopped. Re-run with -Force to open it."
+if (-not $Force -and -not (Test-BotActiveHours) -and -not (Test-BackfillLockFresh)) {
+    Write-Host "Outside bot-active hours (Mon-Fri 7:00-20:00 ET); leaving bot Chrome stopped. Re-run with -Force to open it."
     exit 0
 }
 

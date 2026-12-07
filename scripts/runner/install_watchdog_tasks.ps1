@@ -2,7 +2,7 @@
 #   - WslKeepAlive: keeps the Ubuntu VM running (WSL shuts idle distros down, which
 #     would stop the twitter-bot systemd service).
 #   - ChromeWatchdog: every 5 minutes, (re)starts Chrome CDP + the CDP relay if either died.
-#     start_chrome.ps1 itself no-ops outside Mon-Fri 9:30-16:00 ET unless a backfill lock is held.
+#     start_chrome.ps1 itself no-ops outside Mon-Fri 7:00-20:00 ET unless a backfill lock is held.
 # Both run at logon, so Windows must log in automatically after a reboot.
 # Run in PowerShell (no admin needed):
 #   powershell -ExecutionPolicy Bypass -File scripts\runner\install_watchdog_tasks.ps1

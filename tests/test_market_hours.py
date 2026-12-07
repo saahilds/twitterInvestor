@@ -7,9 +7,11 @@ from app.risk.market_hours import (
     TradingSession,
     extended_chart_bounds_for_date,
     idle_sleep_seconds,
+    is_within_bot_active_hours,
     is_within_extended_chart_hours,
     is_within_regular_market_hours,
     is_within_tradable_hours,
+    next_bot_active_open,
     next_extended_session_end_after,
     next_full_session_close_after,
     next_regular_session_open,
@@ -72,9 +74,10 @@ def test_trading_session_23_5_windows() -> None:
     assert trading_session(datetime(2026, 12, 4, 19, 0, tzinfo=ET)) == TradingSession.EXTENDED  # Fri 7 PM
 
 
-def test_x_feed_polls_during_23_5_week() -> None:
+def test_x_feed_polls_during_bot_active_hours() -> None:
     premarket = datetime(2026, 5, 20, 8, 0, tzinfo=ET)
     open_ = datetime(2026, 5, 20, 10, 0, tzinfo=ET)
+    overnight = datetime(2026, 5, 20, 21, 0, tzinfo=ET)
     saturday = datetime(2026, 5, 23, 12, 0, tzinfo=ET)
     assert should_poll_x_feed(
         trading_window_enabled=True,
@@ -89,34 +92,41 @@ def test_x_feed_polls_during_23_5_week() -> None:
     assert not should_poll_x_feed(
         trading_window_enabled=True,
         poll_only_during_market_hours=True,
+        moment=overnight,
+    )
+    assert not should_poll_x_feed(
+        trading_window_enabled=True,
+        poll_only_during_market_hours=True,
         moment=saturday,
     )
-    assert is_within_tradable_hours(premarket)
-    assert not is_within_tradable_hours(saturday)
+    assert is_within_bot_active_hours(premarket)
+    assert not is_within_bot_active_hours(overnight)
+    # RH is still tradable overnight; bot simply does not poll then.
+    assert is_within_tradable_hours(overnight)
     assert next_tradable_open(saturday) == datetime(2026, 5, 24, 20, 0, tzinfo=ET)
+    assert next_bot_active_open(saturday) == datetime(2026, 5, 25, 7, 0, tzinfo=ET)
 
 
-def test_idle_sleep_wakes_at_tradable_open() -> None:
+def test_idle_sleep_wakes_at_bot_active_open() -> None:
     before_rth = datetime(2026, 5, 20, 9, 29, 30, tzinfo=ET)
     assert seconds_until_regular_market_open(before_rth) == 30
-    # Weekend gap: sleep until Sunday 8 PM ET (capped by poll interval).
+    # Overnight / weekend: wake toward next Mon–Fri 7:00 ET (capped by poll interval).
+    overnight = datetime(2026, 5, 20, 21, 0, tzinfo=ET)
+    assert next_bot_active_open(overnight) == datetime(2026, 5, 21, 7, 0, tzinfo=ET)
+    assert (
+        idle_sleep_seconds(
+            poll_interval_seconds=60,
+            feed_should_poll=False,
+            moment=overnight,
+        )
+        == 60
+    )
     saturday = datetime(2026, 5, 23, 12, 0, tzinfo=ET)
     assert (
         idle_sleep_seconds(
             poll_interval_seconds=60,
             feed_should_poll=False,
             moment=saturday,
-        )
-        == 60
-    )
-    # Already inside the 23/5 week — no need to wait for a later open.
-    overnight = datetime(2026, 5, 20, 21, 0, tzinfo=ET)
-    assert is_within_tradable_hours(overnight)
-    assert (
-        idle_sleep_seconds(
-            poll_interval_seconds=60,
-            feed_should_poll=False,
-            moment=overnight,
         )
         == 60
     )

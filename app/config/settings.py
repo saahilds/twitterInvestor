@@ -21,7 +21,7 @@ class Settings(BaseSettings):
 
     target_account: str = "CKCapitalxx"
     poll_interval_seconds: int = 60
-    # When the trading window is on, skip X fetches outside Mon–Fri 9:30–16:00 ET.
+    # When the trading window is on, skip X fetches outside Mon–Fri 7:00–20:00 ET.
     poll_only_during_market_hours: bool = True
     dashboard_positions_refresh_seconds: int = 300
     fetch_limit: int = 20
@@ -104,9 +104,9 @@ class Settings(BaseSettings):
     # Phase 2: paper stops by default; flip true only after you validate fills.
     enable_live_stop_orders: bool = False
     trading_window_enabled: bool = True
-    # Queue BUY/SELL only when Robinhood is fully closed (Fri 8 PM–Sun 8 PM ET).
-    # During the 23/5 week we place immediately with the live session's market_hours
-    # (regular / extended / all_day). RTH hard-fails can still get one EH retry.
+    # Queue BUY/SELL outside bot-active hours (Mon–Fri 7:00–20:00 ET). Inside that
+    # window we place with the live RH session (regular / extended). Overnight ATS
+    # is not actively polled. RTH hard-fails can still get one EH retry.
     defer_outside_market_hours: bool = True
     us_symbols_only: bool = True
     max_trades_per_ticker_per_day: int = 1

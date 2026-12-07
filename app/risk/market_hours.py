@@ -176,6 +176,33 @@ def next_tradable_open(moment: datetime | None = None) -> datetime:
     return datetime.combine(moment.date() + timedelta(days=days), RH_24H_WEEK_OPEN, tzinfo=US_EASTERN)
 
 
+def is_within_bot_active_hours(moment: datetime | None = None) -> bool:
+    """Mon–Fri 7:00–20:00 ET: Chrome + X poll window (option B; no overnight).
+
+    Same clock as extended chart hours. Distinct from Robinhood 23/5 tradable
+    hours, which also include overnight ATS.
+    """
+    return is_within_extended_chart_hours(moment)
+
+
+def next_bot_active_open(moment: datetime | None = None) -> datetime:
+    """Next Mon–Fri 7:00 ET at or after ``moment`` (current open if already active)."""
+    if moment is None:
+        moment = datetime.now(US_EASTERN)
+    else:
+        moment = to_eastern(moment)
+
+    if is_within_bot_active_hours(moment):
+        return datetime.combine(moment.date(), EXTENDED_CHART_OPEN, tzinfo=US_EASTERN)
+
+    candidate = datetime.combine(moment.date(), EXTENDED_CHART_OPEN, tzinfo=US_EASTERN)
+    if moment.weekday() >= 5 or moment.time() >= EXTENDED_CHART_OPEN:
+        candidate += timedelta(days=1)
+    while candidate.weekday() >= 5:
+        candidate += timedelta(days=1)
+    return candidate
+
+
 def should_poll_x_feed(
     *,
     trading_window_enabled: bool,
@@ -185,8 +212,8 @@ def should_poll_x_feed(
     """True when the worker should load X and look for new tweets."""
     if not trading_window_enabled or not poll_only_during_market_hours:
         return True
-    # Poll across the Robinhood 23/5 week (not only 9:30–16:00 RTH).
-    return is_within_tradable_hours(moment)
+    # Option B: Mon–Fri 7:00–20:00 ET (extended + RTH), not overnight.
+    return is_within_bot_active_hours(moment)
 
 
 def seconds_until_regular_market_open(moment: datetime | None = None) -> float:
@@ -254,7 +281,7 @@ def idle_sleep_seconds(
     feed_should_poll: bool,
     moment: datetime | None = None,
 ) -> float:
-    """How long to sleep while the X tab is parked. Wakes at the next tradable open if sooner."""
+    """How long to sleep while the X tab is parked. Wakes at next bot-active open if sooner."""
     interval = float(poll_interval_seconds)
     if feed_should_poll:
         return interval
@@ -262,7 +289,7 @@ def idle_sleep_seconds(
         moment = datetime.now(US_EASTERN)
     else:
         moment = to_eastern(moment)
-    until_open = max(0.0, (next_tradable_open(moment) - moment).total_seconds())
+    until_open = max(0.0, (next_bot_active_open(moment) - moment).total_seconds())
     if until_open <= 0:
         return interval
     return max(1.0, min(interval, until_open))

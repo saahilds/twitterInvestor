@@ -13,7 +13,11 @@ from app.config.settings import Settings
 from app.models.db_models import ParsedSignal, SignalAction, Tweet
 from app.models.schemas import BrokerOrderResult, IngestedTweet, RiskCheckResult, TradeSignal
 from app.parsing.hybrid_signal_parser import HybridSignalParser
-from app.risk.market_hours import next_extended_session_end_after, next_full_session_close_after
+from app.risk.market_hours import (
+    next_bot_active_open,
+    next_extended_session_end_after,
+    next_full_session_close_after,
+)
 from app.services.account_manager import (
     DEFERRED_EH_RETRY,
     DEFERRED_EXPIRED,
@@ -96,9 +100,9 @@ async def test_queued_release_restores_persisted_buy_conviction(session_factory)
     """Open release must reuse queue-time conviction, not re-infer from full tweet."""
     from app.parsing.buy_conviction import BuyConviction
 
-    # Fri 8 PM–Sun 8 PM is the only fully closed gap under 23/5.
+    # Outside bot-active hours (Mon–Fri 7:00–20:00 ET); release on next weekday open.
     posted_at = datetime(2026, 11, 7, 12, 0, tzinfo=ET)  # Saturday
-    open_at = datetime(2026, 11, 8, 20, 5, tzinfo=ET)  # Sunday 8:05 PM (all_day)
+    open_at = datetime(2026, 11, 9, 7, 5, tzinfo=ET)  # Monday 7:05 AM bot-active
     risk = RiskManager(make_risk_config(trading_window_enabled=True, ck_portfolio_usd=10_000.0))
     broker = MagicMock()
     broker.buy_limit_at_ask = AsyncMock(
@@ -237,11 +241,9 @@ async def test_weekend_gap_queues_for_tradable_open(session_factory) -> None:
         assert row.deferred_status == DEFERRED_QUEUED
         assert row.portfolio_allocation_pct == 3.0
         assert row.deferred_expires_at is not None
-        from app.risk.market_hours import next_tradable_open
-
-        expected_expiry = next_full_session_close_after(next_tradable_open(posted_at)).astimezone(
-            timezone.utc
-        )
+        expected_expiry = next_extended_session_end_after(
+            next_bot_active_open(posted_at)
+        ).astimezone(timezone.utc)
         got = row.deferred_expires_at
         if got.tzinfo is None:
             got = got.replace(tzinfo=timezone.utc)
@@ -250,8 +252,8 @@ async def test_weekend_gap_queues_for_tradable_open(session_factory) -> None:
 
 @pytest.mark.asyncio
 async def test_queued_signal_releases_at_open(session_factory) -> None:
-    posted_at = datetime(2026, 11, 7, 12, 0, tzinfo=ET)  # Saturday closed gap
-    open_at = datetime(2026, 11, 8, 20, 5, tzinfo=ET)  # Sunday 8:05 PM tradable
+    posted_at = datetime(2026, 11, 7, 12, 0, tzinfo=ET)  # Saturday
+    open_at = datetime(2026, 11, 9, 7, 5, tzinfo=ET)  # Monday 7:05 AM bot-active
     risk = RiskManager(make_risk_config(trading_window_enabled=True, ck_portfolio_usd=10_000.0))
     broker = MagicMock()
     broker.buy_limit_at_ask = AsyncMock(
