@@ -209,6 +209,7 @@
     .badge.ignore { background: #334155; color: var(--muted); }
     .badge.sim { background: #334155; color: var(--muted); }
     .badge.live { background: rgba(96, 165, 250, 0.15); color: var(--blue); }
+    .badge.warn { background: rgba(251, 191, 36, 0.15); color: var(--amber); }
     .badge.failed { background: rgba(248, 113, 113, 0.2); color: var(--red); }
     .badge.filled, .badge.submitted { background: rgba(52, 211, 153, 0.12); color: var(--green); }
     .pos { color: var(--green); }
@@ -708,6 +709,7 @@
           <div class="stat"><label>Total P&amp;L</label><div class="val" id="totalPnl">—</div></div>
           <div class="stat"><label>Unrealized</label><div class="val" id="unrealizedPnl">—</div></div>
           <div class="stat"><label>Realized</label><div class="val" id="realizedPnl">—</div></div>
+          <div class="stat"><label>Grokbot trades</label><div class="val" id="grokbotTrades">0</div></div>
           <div class="stat"><label>Default buy %</label><div class="val" id="defaultTrade">—</div></div>
         </div>
         <div class="panel">
@@ -1777,6 +1779,8 @@
       document.getElementById("totalPnl").innerHTML = fmtSigned(pnl.total_pnl);
       document.getElementById("unrealizedPnl").innerHTML = fmtSigned(pnl.unrealized_pnl_total);
       document.getElementById("realizedPnl").innerHTML = fmtSigned(pnl.realized_pnl_total);
+      const grokbotTrades = document.getElementById("grokbotTrades");
+      if (grokbotTrades) grokbotTrades.textContent = String(pnl.grokbot_trade_count || 0);
 
       const rh = brokerHoldingsForRender(data);
       const rhErr = document.getElementById("rhHoldingsError");
@@ -1838,6 +1842,9 @@
             const traded = leg.traded
               ? `<span class="badge filled" title="${esc(leg.trade_status || "")}">traded ${leg.trade_amount_usd != null ? fmtUsd(leg.trade_amount_usd) : ""}</span>`
               : "";
+            const origin = leg.source === "grokbot"
+              ? `<span class="badge info" title="${esc(leg.rationale || "")}">grokbot</span>`
+              : "";
             let feedbackHtml = "";
             if (leg.label_action) {
               feedbackHtml = `<span class="badge watch">Labeled: ${esc(leg.label_action)}</span>
@@ -1850,7 +1857,7 @@
                 <button type="button" data-action="IGNORE">Wrong: IGNORE</button>
               </span>`;
             }
-            return `<div class="meta leg-row">${sig}${conviction}${traded}${feedbackHtml}</div>`;
+            return `<div class="meta leg-row">${sig}${conviction}${origin}${traded}${feedbackHtml}</div>`;
           }).join("");
         } else {
           const sig = signalBadge(t.signal_action, t.signal_ticker, t.signal_rejection_reason);
@@ -1871,6 +1878,7 @@
         li.dataset.tweetId = t.tweet_id;
         li.innerHTML = `
           <div class="meta">${multi}
+            ${t.uncertain ? `<span class="badge warn">uncertain</span>` : ""}
             <span class="time" title="${esc(tweetTimeTitle(t))}">${fmtRelative(t.posted_at)}</span>
             ${link}
           </div>
@@ -1922,6 +1930,9 @@
       for (const tr of trades) {
         const li = document.createElement("li");
         const sim = tr.simulation ? '<span class="badge sim">sim</span>' : '<span class="badge live">live</span>';
+        const origin = tr.source === "grokbot"
+          ? `<span class="badge info" title="${esc(tr.rationale || "")}">grokbot</span>`
+          : "";
         const action = tr.action === "BUY"
           ? '<span class="badge buy">buy</span>'
           : '<span class="badge sell">sell</span>';
@@ -1930,11 +1941,12 @@
           : (tr.limit_price != null ? `limit $${fmt(tr.limit_price)}` : "");
         li.innerHTML = `
           <div class="meta">
-            ${sim}${action}<strong>${esc(tr.ticker)}</strong>
+            ${sim}${origin}${action}<strong>${esc(tr.ticker)}</strong>
             ${fmtUsd(tr.amount_usd)}
             ${statusBadge(tr.status)}
             ${price ? ` · ${price}` : ""}
           </div>
+          ${tr.rationale && tr.source === "grokbot" ? `<div class="body" style="font-size:0.75rem;color:var(--muted)">${esc(tr.rationale)}</div>` : ""}
           ${tr.error_message ? `<div class="body" style="color:var(--red);font-size:0.75rem">${esc(tr.error_message)}</div>` : ""}
           <div class="time" title="${fmtTime(tr.created_at)}">${fmtRelative(tr.created_at)}</div>`;
         tradeFeed.appendChild(li);

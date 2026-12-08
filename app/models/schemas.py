@@ -39,6 +39,11 @@ class TradeSignal(BaseModel):
     watch_conviction: WatchConviction | None = None
     needs_review: bool = False
     review_reason: str | None = None
+    # Set when a non-header BUY/SELL was dropped for low confidence (action stays IGNORE).
+    uncertain: bool = False
+    uncertain_reason: str | None = None
+    candidate_action: SignalAction | None = None
+    candidate_confidence: float | None = None
 
 
 class RiskCheckResult(BaseModel):
@@ -116,6 +121,8 @@ class TradeRead(BaseModel):
     error_message: str | None
     account_number: str | None
     manager_id: str
+    source: str = "parser"
+    rationale: str | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -183,6 +190,8 @@ class DashboardSignalLegRead(BaseModel):
     trade_status: str | None = None
     trade_amount_usd: float | None = None
     label_action: str | None = None
+    source: str | None = None
+    rationale: str | None = None
 
 
 class DashboardTweetRead(TweetRead):
@@ -195,6 +204,7 @@ class DashboardTweetRead(TweetRead):
     trade_status: str | None = None
     trade_amount_usd: float | None = None
     feedback_correct_action: str | None = None
+    uncertain: bool = False
     signals: list[DashboardSignalLegRead] = Field(default_factory=list)
 
 
@@ -373,6 +383,7 @@ class PortfolioPnlResponse(BaseModel):
     include_simulation: bool
     prices_as_of: str
     manager_id: str | None = None
+    grokbot_trade_count: int = 0
 
 
 class RobinhoodHoldingRead(BaseModel):
@@ -421,6 +432,7 @@ class TradeChartAnnotationRead(BaseModel):
     amount_usd: float
     status: str
     simulation: bool
+    source: str = "parser"
     label: str
 
 

@@ -33,6 +33,42 @@ notify() {
   fi
 }
 
+# Supervisor events are separate from ntfy. Fire-and-forget with a short timeout
+# and two retries so a slow webhook cannot stall the watchdog.
+grokbot_event() {
+  local event="$1" reason="$2" url secret body_file
+  url="$(env_value GROKBOT_WEBHOOK_URL)"
+  [[ -z "$url" ]] && return 0
+  secret="$(env_value GROKBOT_WEBHOOK_SECRET)"
+  body_file="$(mktemp)"
+  GROKBOT_EVENT="$event" GROKBOT_REASON="$reason" python3 - "$body_file" <<'PY'
+import json, os, socket, sys
+from datetime import datetime, timezone
+path = sys.argv[1]
+with open(path, "w", encoding="utf-8") as handle:
+    json.dump({
+        "event_type": os.environ["GROKBOT_EVENT"],
+        "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "host": socket.gethostname(),
+        "reason": os.environ.get("GROKBOT_REASON") or "",
+    }, handle)
+PY
+  (
+    for delay in 0 0.4 1.2; do
+      sleep "$delay"
+      if curl -fsS -m 3 \
+        -H "Authorization: Bearer ${secret}" \
+        -H "Content-Type: application/json" \
+        --data-binary @"$body_file" \
+        "$url" >/dev/null; then
+        rm -f "$body_file"
+        exit 0
+      fi
+    done
+    rm -f "$body_file"
+  ) >/dev/null 2>&1 &
+}
+
 read_state() { cat "$STATE_DIR/$1" 2>/dev/null || echo "$2"; }
 write_state() { echo "$2" >"$STATE_DIR/$1"; }
 
@@ -49,6 +85,7 @@ restart_bot() {
   echo "restarting $SERVICE: $reason"
   systemctl restart "$SERVICE"
   notify "Trading bot: bot_restarted" "Watchdog restarted the bot: $reason"
+  grokbot_event "watchdog_restarted" "$reason"
 }
 
 systemctl is-enabled --quiet "$SERVICE" || exit 0
@@ -66,6 +103,7 @@ seen_restarts="$(read_state seen_restarts "$restarts")"
 write_state seen_restarts "$restarts"
 if (( restarts > seen_restarts )); then
   notify "Trading bot: bot_restarted" "Bot crashed and systemd restarted it ($((restarts - seen_restarts))x since last check)."
+  grokbot_event "watchdog_restarted" "systemd restarted the bot ($((restarts - seen_restarts))x since last check)"
 fi
 
 # Startup blocks on Robinhood login (may wait for phone approval); give it time.
@@ -99,6 +137,7 @@ if (( feed_failures >= FEED_FAILURES_BEFORE_RESTART )); then
     if [[ "$(read_state feed_gave_up 0)" != "1" ]]; then
       write_state feed_gave_up 1
       notify "Trading bot: x_feed_down" "X feed still failing after $feed_restarts watchdog restarts. Needs manual action: check X login in the bot's Chrome window."
+      grokbot_event "watchdog_gave_up" "X feed still failing after $feed_restarts watchdog restarts"
     fi
     exit 0
   fi

@@ -34,6 +34,8 @@ class Tweet(Base):
     is_reply: Mapped[bool] = mapped_column(Boolean, default=False)
     is_retweet: Mapped[bool] = mapped_column(Boolean, default=False)
     url: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    uncertain: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    bot_parse_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     parsed_signals: Mapped[list["ParsedSignal"]] = relationship(back_populates="tweet")
 
@@ -83,6 +85,8 @@ class ParsedSignal(Base):
     needs_review: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     review_reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
     manager_id: Mapped[str] = mapped_column(String(32), index=True, default="individual")
+    source: Mapped[str] = mapped_column(String(32), default="parser", index=True)
+    rationale: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)
 
     tweet: Mapped[Tweet] = relationship(back_populates="parsed_signals")
@@ -109,11 +113,24 @@ class Trade(Base):
     error_message: Mapped[str | None] = mapped_column(String(512), nullable=True)
     account_number: Mapped[str | None] = mapped_column(String(64), nullable=True)
     manager_id: Mapped[str] = mapped_column(String(32), index=True, default="individual")
+    source: Mapped[str] = mapped_column(String(32), default="parser", index=True)
+    rationale: Mapped[str | None] = mapped_column(Text, nullable=True)
     response_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)
 
     parsed_signal: Mapped[ParsedSignal] = relationship(back_populates="trades")
+
+
+class ExternalDecision(Base):
+    """Idempotent supervisor decision result, one row per tweet id."""
+
+    __tablename__ = "external_decisions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tweet_id: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    result_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)
 
 
 class AccountSnapshot(Base):

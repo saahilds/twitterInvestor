@@ -36,6 +36,12 @@ class PnlService:
             if manager_id is not None:
                 stmt = stmt.where(Trade.manager_id == manager_id)
             trades = db.execute(stmt).scalars().all()
+            grokbot_trade_count = sum(
+                1
+                for trade in trades
+                if (getattr(trade, "source", None) or "parser") == "grokbot"
+                and trade.status not in {"failed", "rejected", "cancelled", "canceled"}
+            )
             lots = [
                 TradeLot(
                     trade_id=trade.id,
@@ -69,6 +75,7 @@ class PnlService:
             include_simulation=self.include_simulation,
             prices_as_of="live" if fetch_live_prices else "none",
             manager_id=manager_id,
+            grokbot_trade_count=grokbot_trade_count,
         )
 
     @staticmethod

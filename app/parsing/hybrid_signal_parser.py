@@ -331,12 +331,21 @@ class HybridSignalParser:
         watch = self._rules._watch_signal(local, signal.source_tweet_id, ticker, signal.score)
         if watch is not None:
             return watch
-        return self._rules._ignore_signal(
+        # Below the non-header confidence floor and not a watch: do not trade.
+        # Keep the candidate so the supervisor can be asked about it.
+        ignored = self._rules._ignore_signal(
             local,
             signal.source_tweet_id,
             reason_score=signal.score,
             ticker=signal.ticker,
         )
+        ignored.uncertain = True
+        ignored.uncertain_reason = "below_non_header_confidence"
+        ignored.candidate_action = signal.action
+        ignored.candidate_confidence = signal.confidence
+        ignored.portfolio_allocation_pct = signal.portfolio_allocation_pct
+        ignored.sell_fraction = signal.sell_fraction
+        return ignored
 
     def _force_trade_segment(
         self,

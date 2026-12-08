@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from collections.abc import Callable
+from datetime import datetime, timezone
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config.settings import Settings
@@ -20,7 +23,7 @@ from app.execution.robinhood_broker import RobinhoodBroker
 from app.ingestion.backfill_lock import backfill_in_progress
 from app.ingestion.host_chrome import quit_bot_chrome, start_bot_chrome
 from app.ingestion.service import TweetIngestionService
-from app.models.db_models import SignalAction
+from app.models.db_models import SignalAction, Tweet
 from app.models.schemas import ManagerStateSnapshot, OrchestratorStateSnapshot
 from app.parsing.factory import SignalParser
 from app.risk.market_hours import (
@@ -32,6 +35,8 @@ from app.risk.market_hours import (
 )
 from app.services.account_manager import AccountManager
 from app.services.alerts import AlertService
+from app.services.grokbot_webhook import GrokbotWebhook
+from app.services.uncertain_tweets import build_bot_parse, is_uncertain_signal
 from app.services.audit import ExecutionAuditLogger
 from app.services.daily_digest import DailyDigestService
 from app.services.heartbeat import HeartbeatPinger
@@ -51,6 +56,7 @@ class BotOrchestrator:
         audit_logger: ExecutionAuditLogger,
         logger: logging.Logger,
         alert_service: AlertService | None = None,
+        grokbot_webhook: GrokbotWebhook | None = None,
         digest_service: DailyDigestService | None = None,
         heartbeat: HeartbeatPinger | None = None,
     ) -> None:
@@ -62,6 +68,7 @@ class BotOrchestrator:
         self.audit_logger = audit_logger
         self.logger = logger
         self.alert_service = alert_service
+        self.grokbot_webhook = grokbot_webhook
         self.digest_service = digest_service or DailyDigestService(session_factory)
         self.heartbeat = heartbeat
 
@@ -170,6 +177,8 @@ class BotOrchestrator:
                 had_activity = await self._process_iteration()
                 self._iteration_count += 1
                 self._last_error = None
+                if self.grokbot_webhook is not None:
+                    self.grokbot_webhook.clear_prefix("worker_error")
                 await self._run_maintenance(had_activity=had_activity)
                 # Only report healthy when tweets are actually being fetched.
                 # A parked overnight feed still heartbeats from _idle_once.
@@ -190,6 +199,11 @@ class BotOrchestrator:
                         {"error": str(exc)},
                         key="orchestrator_iteration_failed",
                     )
+                self._supervisor_emit(
+                    "worker_error",
+                    {"error": str(exc)},
+                    dedupe_key="worker_error:orchestrator_iteration_failed",
+                )
 
             await asyncio.sleep(self.settings.poll_interval_seconds)
 
@@ -319,6 +333,7 @@ class BotOrchestrator:
                     else 5
                 ),
             )
+            self._notify_uncertain_tweet(tweet, ordered)
             for signal in ordered:
                 if signal.action == SignalAction.IGNORE:
                     continue
@@ -467,7 +482,7 @@ class BotOrchestrator:
         """One notification when logged out / rate-limited; reset after login."""
         if self.settings.broker_backend != "robinhood":
             return
-        if not self.alert_service:
+        if not self.alert_service and not self._supervisor_enabled():
             return
 
         session = self._robinhood_session_manager()
@@ -478,6 +493,8 @@ class BotOrchestrator:
             snap = session.snapshot()
             if snap.logged_in:
                 clear_session_alert()
+                if self.grokbot_webhook is not None:
+                    self.grokbot_webhook.clear_prefix("robinhood_logged_out")
                 return
 
             # Intentional dashboard reauth clears logged_in mid-flight; don't
@@ -506,10 +523,16 @@ class BotOrchestrator:
                     "Use dashboard Refresh RH auth (approve on phone) when ready."
                 )
 
-            await self.alert_service.send(
+            if self.alert_service is not None:
+                await self.alert_service.send(
+                    "robinhood_logged_out",
+                    {"status": status, "error": error, "text": text},
+                    key=f"robinhood_logged_out:{status}",
+                )
+            self._supervisor_emit(
                 "robinhood_logged_out",
                 {"status": status, "error": error, "text": text},
-                key=f"robinhood_logged_out:{status}",
+                dedupe_key=f"robinhood_logged_out:{status}",
             )
             mark_session_alert_sent(status)
         except Exception as exc:
@@ -521,13 +544,17 @@ class BotOrchestrator:
     async def _maybe_alert_robinhood_auth_age(self) -> None:
         if self.settings.broker_backend != "robinhood":
             return
-        if not self.alert_service:
+        if not self.alert_service and not self._supervisor_enabled():
             return
         try:
             age = compute_auth_age(
                 max_age_days=self.settings.robinhood_pickle_max_age_days,
                 warn_days=self.settings.robinhood_pickle_warn_days,
             )
+            if age.status == "ok":
+                if self.grokbot_webhook is not None:
+                    self.grokbot_webhook.clear_prefix("robinhood_auth_expiring")
+                return
             if not should_alert_auth_status(age.status):
                 return
             days = age.days_remaining
@@ -536,15 +563,26 @@ class BotOrchestrator:
                 f"{f'{days:.1f}d remaining' if days is not None else 'age unknown'}. "
                 "Use dashboard Refresh RH auth or scripts/rh_reauth.sh."
             )
-            await self.alert_service.send(
-                "robinhood_auth_age",
+            if self.alert_service is not None:
+                await self.alert_service.send(
+                    "robinhood_auth_age",
+                    {
+                        "status": age.status,
+                        "days_remaining": age.days_remaining,
+                        "age_days": age.age_days,
+                        "text": text,
+                    },
+                    key=f"robinhood_auth_age:{age.status}",
+                )
+            self._supervisor_emit(
+                "robinhood_auth_expiring",
                 {
                     "status": age.status,
                     "days_remaining": age.days_remaining,
                     "age_days": age.age_days,
                     "text": text,
                 },
-                key=f"robinhood_auth_age:{age.status}",
+                dedupe_key=f"robinhood_auth_expiring:{age.status}",
             )
             mark_auth_alert_sent(age.status)
         except Exception as exc:
@@ -595,6 +633,63 @@ class BotOrchestrator:
                     key=f"digest:{date_key}:{name}",
                 )
             self.digest_service.mark_checkpoint_sent(date_key, name)
+
+    def _supervisor_enabled(self) -> bool:
+        return self.grokbot_webhook is not None and self.grokbot_webhook.enabled
+
+    def _supervisor_emit(
+        self,
+        event_type: str,
+        details: dict,
+        *,
+        dedupe_key: str | None = None,
+        clear_keys: tuple[str, ...] = (),
+    ) -> None:
+        if self.grokbot_webhook is None:
+            return
+        self.grokbot_webhook.emit(
+            event_type,
+            details,
+            dedupe_key=dedupe_key,
+            clear_keys=clear_keys,
+        )
+
+    def _notify_uncertain_tweet(self, tweet, signals) -> None:
+        uncertain = [signal for signal in signals if is_uncertain_signal(signal)]
+        if not uncertain:
+            return
+        bot_parse = build_bot_parse(uncertain)
+        with self.session_factory() as db:
+            row = db.execute(select(Tweet).where(Tweet.tweet_id == tweet.tweet_id)).scalar_one_or_none()
+            if row is None or row.uncertain:
+                return
+            row.uncertain = True
+            row.bot_parse_json = json.dumps(bot_parse)
+            url = row.url or f"https://x.com/{row.account}/status/{row.tweet_id}"
+            text = row.text
+            posted_at = row.posted_at
+            fetched_at = row.fetched_at
+            db.commit()
+        self._supervisor_emit(
+            "uncertain_tweet",
+            {
+                "tweet_id": tweet.tweet_id,
+                "tweet_url": url,
+                "tweet_text": text,
+                "posted_at": _iso_utc(posted_at),
+                "ingested_at": _iso_utc(fetched_at),
+                "bot_parse": bot_parse,
+            },
+            dedupe_key=f"uncertain_tweet:{tweet.tweet_id}",
+        )
+
+
+def _iso_utc(moment: datetime | None) -> str | None:
+    if moment is None:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 # Backward-compatible alias used in older tests/imports.

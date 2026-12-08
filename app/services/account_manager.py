@@ -121,6 +121,9 @@ class AccountManager:
         as_of: datetime | None = None,
         reuse_parsed_signal_id: int | None = None,
         admin_override: bool = False,
+        source: str = "parser",
+        rationale: str | None = None,
+        allow_defer: bool = True,
     ) -> ManagerExecutionResult:
         if self._paused or not self.config.enabled:
             return ManagerExecutionResult(
@@ -175,8 +178,21 @@ class AccountManager:
                 self.settings.trading_window_enabled
                 and not is_within_bot_active_hours(session_clock)
             )
+            if (
+                not allow_defer
+                and outside_bot_hours
+                and signal.action in {SignalAction.BUY, SignalAction.SELL}
+                and not admin_override
+            ):
+                return ManagerExecutionResult(
+                    manager_id=self.id,
+                    allowed=False,
+                    rejection_reason="outside_trading_window",
+                )
+
             should_queue = (
-                outside_bot_hours
+                allow_defer
+                and outside_bot_hours
                 and self.settings.defer_outside_market_hours
                 and signal.action in {SignalAction.BUY, SignalAction.SELL}
                 and reuse_parsed_signal_id is None
@@ -220,6 +236,10 @@ class AccountManager:
                 )
                 parsed_signal.needs_review = False
                 parsed_signal.review_reason = None
+                if source != "parser":
+                    parsed_signal.source = source
+                if rationale:
+                    parsed_signal.rationale = rationale
                 if should_queue:
                     parsed_signal.rejection_reason = QUEUED_FOR_MARKET_OPEN
                     parsed_signal.deferred_status = DEFERRED_QUEUED
@@ -270,6 +290,8 @@ class AccountManager:
                     needs_review=signal.needs_review,
                     review_reason=signal.review_reason,
                     manager_id=self.id,
+                    source=source,
+                    rationale=rationale,
                 )
                 db.add(parsed_signal)
                 db.flush()
@@ -395,6 +417,8 @@ class AccountManager:
                 order_result=order_result,
                 order_execution_mode=self.settings.order_execution_mode,
                 manager_id=self.id,
+                source=source,
+                rationale=rationale,
             )
             db.add(trade)
             db.commit()
