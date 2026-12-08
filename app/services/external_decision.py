@@ -245,6 +245,19 @@ class ExternalDecisionService:
         action = str(trade.get("action") or "").strip().upper()
         base = {"ticker": ticker, "action": action, "accepted": False, "reason": None, "order_id": None}
 
+        # Crash after place but before decision store: treat the existing row as done.
+        prior = self._existing_grokbot_trade(tweet.tweet_id, ticker)
+        if prior is not None:
+            order_id, status, error = prior
+            if status in _FAILED_TRADE_STATUSES:
+                base["reason"] = error or status or "trade_failed"
+                base["order_id"] = order_id
+                return base
+            base["accepted"] = True
+            base["reason"] = "accepted"
+            base["order_id"] = order_id
+            return base
+
         sell_fraction = trade.get("sell_fraction")
         allocation_pct = trade.get("allocation_pct")
         if action == "SELL" and sell_fraction is not None and float(sell_fraction) > 1:
@@ -281,6 +294,16 @@ class ExternalDecisionService:
         if reason == "outside_trading_window" or reason == "outside_market_hours":
             base["reason"] = reason
             return base
+        # Duplicate after a prior grokbot fill (same crash window as above).
+        if reason and reason.startswith("duplicate_tweet"):
+            prior = self._existing_grokbot_trade(tweet.tweet_id, ticker)
+            if prior is not None:
+                order_id, status, error = prior
+                if status not in _FAILED_TRADE_STATUSES:
+                    base["accepted"] = True
+                    base["reason"] = "accepted"
+                    base["order_id"] = order_id
+                    return base
         if not result.allowed or result.trade_id is None:
             base["reason"] = reason or "rejected"
             return base
@@ -300,6 +323,23 @@ class ExternalDecisionService:
             trade = db.get(Trade, trade_id)
             if trade is None:
                 return None, None, None
+            return trade.broker_order_id, trade.status, trade.error_message
+
+    def _existing_grokbot_trade(
+        self, tweet_id: str, ticker: str
+    ) -> tuple[str | None, str | None, str | None] | None:
+        with self.session_factory() as db:
+            trade = db.execute(
+                select(Trade)
+                .where(
+                    Trade.source_tweet_id == tweet_id,
+                    Trade.ticker == ticker,
+                    Trade.source == "grokbot",
+                )
+                .order_by(Trade.id.desc())
+            ).scalar_one_or_none()
+            if trade is None:
+                return None
             return trade.broker_order_id, trade.status, trade.error_message
 
     def _stored_result(self, tweet_id: str) -> dict | None:

@@ -24,6 +24,8 @@ BIND_HOST = os.environ.get("EXTERNAL_DECISION_PROXY_HOST", "127.0.0.1")
 BIND_PORT = int(os.environ.get("EXTERNAL_DECISION_PROXY_PORT", "8001"))
 FORWARDED_PATH = "/external/decision"
 _FORWARDED_HEADERS = ("content-type", "x-signature", "x-timestamp")
+# Match app/services/external_decision.MAX_BODY_BYTES so Funnel cannot OOM us.
+_MAX_BODY_BYTES = 65_536
 
 
 def is_proxied_request(method: str, path: str) -> bool:
@@ -38,7 +40,14 @@ class DecisionProxyHandler(BaseHTTPRequestHandler):
         if not is_proxied_request("POST", self.path):
             self._reject(404, b"not_found")
             return
-        length = int(self.headers.get("Content-Length", "0") or "0")
+        try:
+            length = int(self.headers.get("Content-Length", "0") or "0")
+        except ValueError:
+            self._reject(400, b"bad_content_length")
+            return
+        if length < 0 or length > _MAX_BODY_BYTES:
+            self._reject(413, b"body_too_large")
+            return
         body = self.rfile.read(length) if length else b""
         headers = {
             name: value

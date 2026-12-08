@@ -428,6 +428,59 @@ def test_broker_refuses_option_symbol_before_any_order() -> None:
     )
     import asyncio
 
-    result = asyncio.run(broker.buy_market("AAPL250117C00150000", 25))
-    assert result.status == "failed"
-    assert result.error_message == "options_not_supported"
+    market = asyncio.run(broker.buy_market("AAPL250117C00150000", 25))
+    assert market.status == "failed"
+    assert market.error_message == "options_not_supported"
+    # Live path is limit_at_ask — guard must hit before simulation/broker submit.
+    limit = asyncio.run(broker.buy_limit_at_ask("AAPL250117C00150000", 25))
+    assert limit.status == "failed"
+    assert limit.error_message == "options_not_supported"
+
+
+def test_replay_recovers_existing_grokbot_fill(session_factory) -> None:
+    """If a place landed before the decision row was stored, retry must not reject."""
+    manager, broker = _manager(session_factory)
+    client = _client(session_factory, manager)
+    _add_tweet(session_factory, "tw-replay")
+    now = datetime.now(timezone.utc)
+    with session_factory() as db:
+        tweet = db.execute(select(Tweet).where(Tweet.tweet_id == "tw-replay")).scalar_one()
+        signal = ParsedSignal(
+            tweet_pk=tweet.id,
+            source_tweet_id="tw-replay",
+            ticker="NVDA",
+            action=SignalAction.BUY,
+            raw_text="maybe adding $NVDA here",
+            manager_id="individual",
+            source="grokbot",
+            rationale="Prior fill.",
+        )
+        db.add(signal)
+        db.flush()
+        db.add(
+            Trade(
+                parsed_signal_id=signal.id,
+                source_tweet_id="tw-replay",
+                ticker="NVDA",
+                action=SignalAction.BUY,
+                amount_usd=25,
+                status="simulated",
+                simulation=True,
+                manager_id="individual",
+                source="grokbot",
+                rationale="Prior fill.",
+                broker_order_id="sim-prior",
+                created_at=now,
+            )
+        )
+        db.commit()
+
+    response = _post(client, _buy("tw-replay"))
+    assert response.status_code == 200
+    body = response.json()
+    assert body["trades"][0]["accepted"] is True
+    assert body["trades"][0]["order_id"] == "sim-prior"
+    assert broker.buys == 0
+    # Locked for later calls.
+    again = _post(client, _buy("tw-replay"))
+    assert again.json() == body
