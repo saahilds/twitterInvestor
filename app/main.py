@@ -20,6 +20,7 @@ from app.risk.risk_manager import RiskConfig, RiskManager
 from app.runtime import build_ingestion_service, build_logger, build_twitter_client
 from app.services.account_manager import AccountManager
 from app.services.alerts import AlertService
+from app.services.grokbot_webhook import GrokbotWebhook
 from app.services.audit import ExecutionAuditLogger
 from app.services.daily_digest import DailyDigestService
 from app.services.heartbeat import HeartbeatPinger
@@ -45,6 +46,13 @@ alert_service = AlertService(
     dashboard_url=settings.alert_dashboard_url,
     logger=logger,
 )
+grokbot_webhook = GrokbotWebhook(
+    url=settings.grokbot_webhook_url,
+    secret=settings.grokbot_webhook_secret,
+    logger=logger,
+    timeout_seconds=settings.grokbot_webhook_timeout_seconds,
+    retries=settings.grokbot_webhook_retries,
+)
 digest_service = DailyDigestService(SessionLocal)
 
 twitter_client = build_twitter_client(settings, logger)
@@ -56,6 +64,8 @@ ingestion_service = build_ingestion_service(
 )
 if hasattr(ingestion_service, "alert_service"):
     ingestion_service.alert_service = alert_service
+if hasattr(ingestion_service, "grokbot_webhook"):
+    ingestion_service.grokbot_webhook = grokbot_webhook
 
 parser = build_signal_parser(settings)
 audit_logger = ExecutionAuditLogger(session_factory=SessionLocal, logger=logger)
@@ -112,7 +122,12 @@ if settings.broker_backend == "mock":
             )
         )
 else:
-    rh_session = RobinhoodSessionManager(settings=settings, logger=logger, alert_service=alert_service)
+    rh_session = RobinhoodSessionManager(
+        settings=settings,
+        logger=logger,
+        alert_service=alert_service,
+        grokbot_webhook=grokbot_webhook,
+    )
     for cfg in manager_configs:
         broker = RobinhoodBroker(
             settings=settings,
@@ -157,6 +172,7 @@ orchestrator = BotOrchestrator(
     audit_logger=audit_logger,
     logger=logger,
     alert_service=alert_service,
+    grokbot_webhook=grokbot_webhook,
     digest_service=digest_service,
     heartbeat=HeartbeatPinger(
         url=settings.heartbeat_ping_url,
@@ -237,6 +253,11 @@ async def lifespan(_: FastAPI):
         "bot_started",
         {"text": "Bot process started (PC boot, restart, or manual start)."},
         key="bot_started",
+    )
+    grokbot_webhook.emit(
+        "bot_started",
+        {"text": "Bot process started (PC boot, restart, or manual start)."},
+        dedupe_key="bot_started",
     )
     yield
     await orchestrator.stop()

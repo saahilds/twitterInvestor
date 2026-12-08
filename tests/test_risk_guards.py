@@ -60,6 +60,74 @@ def test_risk_sells_fraction_of_portfolio_holding(db_session) -> None:
     assert result.reason == "sell_50pct_portfolio"
 
 
+def test_buy_is_capped_to_available_cash(db_session) -> None:
+    """Requested notional may shrink to settled cash. It must not exceed it."""
+    manager = _manager()
+    signal = TradeSignal(
+        source_tweet_id="cash-cap",
+        ticker="NVDA",
+        action=SignalAction.BUY,
+        confidence=0.9,
+        raw_text="buy $NVDA 50% port",
+        portfolio_allocation_pct=50,
+    )
+    result = manager.evaluate(
+        signal,
+        db_session,
+        manager_id="individual",
+        cash_available_usd=40,
+        portfolio_value_usd=10_000,
+    )
+    assert result.allowed
+    assert result.normalized_trade_usd is not None
+    assert result.normalized_trade_usd <= 40
+
+
+def test_risk_rejects_option_like_ticker(db_session) -> None:
+    manager = _manager()
+    signal = TradeSignal(
+        source_tweet_id="occ",
+        ticker="AAPL250117C00150000",
+        action=SignalAction.BUY,
+        confidence=0.9,
+        raw_text="buy the call",
+    )
+    result = manager.evaluate(signal, db_session, manager_id="individual", cash_available_usd=1_000)
+    assert not result.allowed
+    assert result.reason == "options_not_supported"
+
+
+def test_sell_fraction_above_one_never_exceeds_position(db_session) -> None:
+    manager = _manager(max_sell_notional_pct=100.0)
+    holding = BrokerHolding(
+        ticker="NVDA",
+        quantity=10.0,
+        average_cost=20.0,
+        last_price=50.0,
+        market_value=500.0,
+        cost_basis=200.0,
+        unrealized_pnl=300.0,
+        unrealized_pnl_pct=150.0,
+    )
+    signal = TradeSignal(
+        source_tweet_id="short",
+        ticker="NVDA",
+        action=SignalAction.SELL,
+        raw_text="sell 200% of NVDA",
+        sell_fraction=2.0,
+    )
+    result = manager.evaluate(
+        signal,
+        db_session,
+        holding=holding,
+        manager_id="individual",
+        portfolio_value_usd=10_000.0,
+    )
+    assert result.allowed
+    assert result.sell_quantity is not None
+    assert result.sell_quantity <= holding.quantity
+
+
 def test_risk_rejects_non_us_symbol(db_session) -> None:
     manager = _manager()
     signal = TradeSignal(

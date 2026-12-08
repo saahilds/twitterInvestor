@@ -128,10 +128,12 @@ class DailyDigestService:
                         trade = trades[0]
                         trade_count += len(trades)
                         outcome = f"executed ${trade.amount_usd:.0f} ({trade.status})"
+                        origin = " · grokbot" if getattr(trade, "source", None) == "grokbot" else ""
                         trades_executed.append(
                             f"{time_label} · {trade.action.value} {trade.ticker} "
                             f"${trade.amount_usd:.0f} · {trade.status}"
-                            + (f" · sim" if trade.simulation else " · live")
+                            + (" · sim" if trade.simulation else " · live")
+                            + origin
                         )
                     elif signal.rejection_reason:
                         rejected_count += 1

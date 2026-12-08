@@ -167,6 +167,17 @@ class Settings(BaseSettings):
     heartbeat_ping_url: str | None = None
     heartbeat_interval_seconds: int = 120
 
+    # External supervisor (Saahil's Grok Bot). Both off unless the URL / flag is set.
+    grokbot_webhook_url: str | None = None
+    grokbot_webhook_secret: str | None = None
+    grokbot_webhook_timeout_seconds: float = 3.0
+    grokbot_webhook_retries: int = 2
+    external_decisions_enabled: bool = False
+    external_decision_secret: str | None = None
+    external_decision_max_age_minutes: int = 15
+    external_decision_max_trades: int = 3
+    external_decision_rate_limit_per_minute: int = 30
+
     snapshot_enabled: bool = True
     snapshot_interval_seconds: int = 300
 
@@ -204,7 +215,14 @@ class Settings(BaseSettings):
             return [str(part).strip() for part in value if str(part).strip()]
         raise ValueError("ALERT_REJECTED_REASONS must be a comma-separated string or list")
 
-    @field_validator("alert_webhook_url", "heartbeat_ping_url", mode="before")
+    @field_validator(
+        "alert_webhook_url",
+        "heartbeat_ping_url",
+        "grokbot_webhook_url",
+        "grokbot_webhook_secret",
+        "external_decision_secret",
+        mode="before",
+    )
     @classmethod
     def normalize_alert_webhook_url(cls, value: object) -> str | None:
         if value is None:

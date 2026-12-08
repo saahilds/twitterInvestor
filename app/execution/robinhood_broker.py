@@ -12,6 +12,7 @@ from app.execution.robinhood_accounts import (
     summarize_account,
 )
 from app.execution.buying_power import fetch_robinhood_cash_available_usd
+from app.parsing.option_guard import is_option_like_ticker
 from app.execution.holdings import (
     BrokerHolding,
     BrokerPortfolioMetrics,
@@ -190,6 +191,13 @@ class RobinhoodBroker:
         amount_usd: float | None = None,
         quantity: float | None = None,
     ) -> BrokerOrderResult:
+        if is_option_like_ticker(ticker):
+            return BrokerOrderResult(
+                status="failed",
+                simulation=not self.settings.live_trading_enabled,
+                error_message="options_not_supported",
+                raw_response={"error": "options_not_supported", "ticker": ticker},
+            )
         mode = "fractional_market_quantity" if side == "sell" else "fractional_market"
 
         if side == "sell":

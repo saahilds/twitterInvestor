@@ -107,10 +107,12 @@ class RobinhoodSessionManager:
         settings: Settings,
         logger: logging.Logger,
         alert_service: object | None = None,
+        grokbot_webhook: object | None = None,
     ) -> None:
         self.settings = settings
         self.logger = logger
         self.alert_service = alert_service
+        self.grokbot_webhook = grokbot_webhook
         self._lock = threading.RLock()
         self._state = _SessionState()
         self._reauth = _ReauthState()
@@ -535,6 +537,12 @@ class RobinhoodSessionManager:
         record_successful_auth()
         clear_session_alert()
         promote_pickle_to_last_good()
+        hook = self.grokbot_webhook
+        if hook is not None:
+            clear_prefix = getattr(hook, "clear_prefix", None)
+            if callable(clear_prefix):
+                clear_prefix("robinhood_auth_failed")
+                clear_prefix("robinhood_logged_out")
         self.logger.info(
             "robinhood_login_success",
             extra={"event_type": "robinhood_auth"},
@@ -639,6 +647,14 @@ class RobinhoodSessionManager:
                     "robinhood_auth_failed",
                     {"error": error},
                     key=error or "auth",
+                )
+        if alert and self.grokbot_webhook is not None:
+            emit = getattr(self.grokbot_webhook, "emit", None)
+            if callable(emit):
+                emit(
+                    "robinhood_auth_failed",
+                    {"error": error},
+                    dedupe_key=f"robinhood_auth_failed:{error or 'auth'}",
                 )
         return error
 

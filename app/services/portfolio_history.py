@@ -371,6 +371,8 @@ def build_trade_annotation_dicts(
             continue
         action = trade.action.value
         sim = " (sim)" if trade.simulation else ""
+        source = getattr(trade, "source", None) or "parser"
+        origin = " grokbot" if source == "grokbot" else ""
         annotations.append(
             {
                 "trade_id": trade.id,
@@ -380,7 +382,8 @@ def build_trade_annotation_dicts(
                 "amount_usd": trade.amount_usd,
                 "status": trade.status,
                 "simulation": trade.simulation,
-                "label": f"{action} {trade.ticker} ${trade.amount_usd:.0f}{sim}",
+                "source": source,
+                "label": f"{action} {trade.ticker} ${trade.amount_usd:.0f}{sim}{origin}",
             }
         )
     return annotations

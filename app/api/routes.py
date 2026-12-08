@@ -3,12 +3,13 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from datetime import datetime, timezone
+import json
 import os
 from pathlib import Path
 import signal
 
-from fastapi import APIRouter, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
@@ -66,6 +67,13 @@ from app.models.schemas import (
     WorkerControlResponse,
 )
 from app.services.admin_hub import dismiss_admin_action, list_admin_actions
+from app.services.external_decision import (
+    MAX_BODY_BYTES,
+    ExternalDecisionService,
+    RateLimiter,
+    decisions_enabled,
+    verify_request_signature,
+)
 from app.services import portfolio_history
 from app.services.daily_digest import DailyDigestService
 from app.services.pnl_service import PnlService
@@ -160,6 +168,8 @@ def create_router(
                     trade_status=leg_trade.status if leg_trade is not None else None,
                     trade_amount_usd=leg_trade.amount_usd if leg_trade is not None else None,
                     label_action=(label_map or {}).get(label_key),
+                    source=getattr(signal, "source", None) or "parser",
+                    rationale=getattr(signal, "rationale", None),
                 )
             )
         if latest is not None:
@@ -186,6 +196,7 @@ def create_router(
                 }
             )
         payload["signals"] = legs
+        payload["uncertain"] = bool(getattr(tweet, "uncertain", False))
         if feedback_map and tweet.tweet_id in feedback_map:
             payload["feedback_correct_action"] = feedback_map[tweet.tweet_id]
         return DashboardTweetRead(**payload)
@@ -1226,7 +1237,65 @@ def create_router(
             message="restarting bot",
         )
 
+    decision_service = ExternalDecisionService(
+        settings=settings,
+        session_factory=session_factory,
+        get_manager=lambda: _decision_manager(orchestrator, settings, manager_configs),
+        is_paused=lambda: _decision_paused(orchestrator, settings, manager_configs),
+    )
+    decision_limiter = RateLimiter(settings.external_decision_rate_limit_per_minute)
+
+    @router.post("/external/decision")
+    async def external_decision(request: Request) -> JSONResponse:
+        """Signed supervisor trades. 404 unless explicitly enabled with a secret."""
+        if not decisions_enabled(settings):
+            raise HTTPException(status_code=404, detail="not_found")
+        client = request.client.host if request.client is not None else "unknown"
+        if not decision_limiter.allow(client):
+            raise HTTPException(status_code=429, detail="rate_limited")
+        raw = await request.body()
+        if len(raw) > MAX_BODY_BYTES:
+            raise HTTPException(status_code=413, detail="body_too_large")
+        sig_error = verify_request_signature(
+            secret=settings.external_decision_secret or "",
+            timestamp=request.headers.get("x-timestamp"),
+            signature=request.headers.get("x-signature"),
+            body=raw,
+            skew_seconds=300,
+        )
+        if sig_error:
+            raise HTTPException(status_code=401, detail=sig_error)
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise HTTPException(status_code=422, detail="invalid_json")
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=422, detail="invalid_json")
+        outcome = await decision_service.decide(payload)
+        return JSONResponse(status_code=outcome.status_code, content=outcome.body)
+
     return router
+
+
+def _decision_manager(orchestrator, settings: Settings, manager_configs: list[AccountManagerConfig]):
+    manager_id = default_manager_id(settings, manager_configs)
+    getter = getattr(orchestrator, "get_manager", None)
+    if callable(getter):
+        manager = getter(manager_id)
+        if manager is not None:
+            return manager
+    managers = getattr(orchestrator, "managers", None) or []
+    for manager in managers:
+        if getattr(getattr(manager, "config", None), "enabled", True):
+            return manager
+    return None
+
+
+def _decision_paused(orchestrator, settings: Settings, manager_configs: list[AccountManagerConfig]) -> bool:
+    if bool(getattr(orchestrator, "_paused", False)):
+        return True
+    manager = _decision_manager(orchestrator, settings, manager_configs)
+    return bool(manager is not None and getattr(manager, "paused", False))
 
 
 def _running_under_systemd() -> bool:

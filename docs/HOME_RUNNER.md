@@ -135,7 +135,7 @@ tailscale ip -4
 
 Install Tailscale on your phone with the same account, then open `http://<ubuntu-tailscale-ip>:8000/dashboard` — Pause, Restart bot, Refresh RH auth. `--ssh` also allows a shell from an SSH app for emergencies.
 
-Do not expose port 8000 on the public internet without auth.
+Do not expose port 8000 on the public internet. The dashboard stays tailnet-only. The one public path is the signed supervisor endpoint, and only that path: see [GROKBOT_SUPERVISOR.md](GROKBOT_SUPERVISOR.md).
 
 ### Robinhood weekly reauth
 

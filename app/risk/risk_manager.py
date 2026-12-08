@@ -19,6 +19,7 @@ from app.risk.portfolio_sizing import (
     resolve_portfolio_value,
 )
 from app.risk.sell_sizing import holding_market_value_usd, resolve_sell_order, sell_fraction_to_target_weight
+from app.parsing.option_guard import is_option_like_ticker
 from app.services.recognized_tickers import RecognizedTickerRegistry
 from app.services.watchlist import WatchlistRegistry
 
@@ -88,6 +89,8 @@ class RiskManager:
             return RiskCheckResult(allowed=False, reason="missing_ticker")
 
         ticker = signal.ticker.upper()
+        if is_option_like_ticker(ticker):
+            return RiskCheckResult(allowed=False, reason="options_not_supported")
         # Previously traded tickers (for sizing metadata / bare-ticker parse hints).
         recognized = self.registry.is_recognized(ticker, db, manager_id=manager_id)
 
@@ -177,6 +180,15 @@ class RiskManager:
             )
             if normalized_trade <= 0 or normalized_trade < min_notional:
                 return RiskCheckResult(allowed=False, reason="insufficient_cash")
+
+        # Buys are sized from settled cash (see buying_power.cash_available_from_account_profile).
+        # Never let a notional through that is larger than that cash figure.
+        if (
+            signal.action == SignalAction.BUY
+            and cash_available_usd is not None
+            and normalized_trade > float(cash_available_usd) + 0.01
+        ):
+            return RiskCheckResult(allowed=False, reason="exceeds_cash")
 
         # Dashboard correct/add-leg is an intentional operator action; skip
         # idempotency guards that would block re-placing a failed/misparsed leg.

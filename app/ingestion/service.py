@@ -53,6 +53,7 @@ class TweetIngestionService:
         self.ignore_retweets = ignore_retweets
         self.logger = logger
         self.alert_service = None
+        self.grokbot_webhook = None
         self.feed_down_after_failures = max(1, feed_down_after_failures)
         self.consecutive_failures = 0
         self.last_success_at: datetime | None = None
@@ -82,18 +83,42 @@ class TweetIngestionService:
     async def _maybe_alert_feed_down(self) -> None:
         if self._feed_down_alerted or self.consecutive_failures < self.feed_down_after_failures:
             return
+        text = (
+            f"No tweets fetched for {self.consecutive_failures} polls in a row. "
+            "The bot keeps retrying and the watchdog restarts it if this continues. "
+            "Check the dashboard or the Chrome window on the PC."
+        )
+        details = {
+            "error": self.last_error,
+            "consecutive_failures": self.consecutive_failures,
+            "text": text,
+        }
+        if _looks_like_x_login_error(self.last_error):
+            self._supervisor_emit(
+                "x_login_required",
+                {
+                    **details,
+                    "text": (
+                        "X session is logged out. Log in once in the bot Chrome window. "
+                        "The bot keeps retrying until then."
+                    ),
+                },
+                dedupe_key="x_login_required",
+                clear_keys=("x_feed_recovered",),
+            )
+        self._supervisor_emit(
+            "x_feed_down",
+            details,
+            dedupe_key="x_feed_down",
+            clear_keys=("x_feed_recovered",),
+        )
         if self.alert_service is None:
+            if self._supervisor_enabled():
+                self._feed_down_alerted = True
             return
         sent = await self.alert_service.send(
             "x_feed_down",
-            {
-                "error": self.last_error,
-                "text": (
-                    f"No tweets fetched for {self.consecutive_failures} polls in a row. "
-                    "The bot keeps retrying and the watchdog restarts it if this continues. "
-                    "Check the dashboard or the Chrome window on the PC."
-                ),
-            },
+            {"error": self.last_error, "text": text},
             key="x_feed_down",
         )
         self._feed_down_alerted = sent
@@ -106,11 +131,37 @@ class TweetIngestionService:
         if not self._feed_down_alerted:
             return
         self._feed_down_alerted = False
+        recovered = {"text": f"Fetching tweets again after {failed_polls} failed polls."}
+        self._supervisor_emit(
+            "x_feed_recovered",
+            recovered,
+            dedupe_key="x_feed_recovered",
+            clear_keys=("x_feed_down", "x_login_required"),
+        )
         if self.alert_service is not None:
             await self.alert_service.send(
                 "x_feed_recovered",
-                {"text": f"Fetching tweets again after {failed_polls} failed polls."},
+                recovered,
                 key="x_feed_recovered",
+            )
+
+    def _supervisor_enabled(self) -> bool:
+        hook = self.grokbot_webhook
+        return hook is not None and bool(getattr(hook, "enabled", False))
+
+    def _supervisor_emit(self, event_type: str, details: dict, **kwargs) -> None:
+        hook = self.grokbot_webhook
+        if hook is None:
+            return
+        emit = getattr(hook, "emit", None)
+        if not callable(emit):
+            return
+        try:
+            emit(event_type, details, **kwargs)
+        except Exception as exc:
+            self.logger.warning(
+                "grokbot_webhook_emit_failed",
+                extra={"event_type": "grokbot_webhook", "error": str(exc)},
             )
 
     async def backfill_since(
@@ -244,3 +295,8 @@ class TweetIngestionService:
         if len(normalized) <= limit:
             return normalized
         return f"{normalized[:limit]}..."
+
+
+def _looks_like_x_login_error(message: str | None) -> bool:
+    text = (message or "").lower()
+    return "x_login" in text or "logged out" in text or "login_required" in text
