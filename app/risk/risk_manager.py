@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from app.execution.holdings import BrokerHolding
@@ -20,6 +20,7 @@ from app.risk.portfolio_sizing import (
 )
 from app.risk.sell_sizing import holding_market_value_usd, resolve_sell_order, sell_fraction_to_target_weight
 from app.parsing.option_guard import is_option_like_ticker
+from app.services.uncertain_tweets import HELD_FOR_SUPERVISOR
 from app.services.recognized_tickers import RecognizedTickerRegistry
 from app.services.watchlist import WatchlistRegistry
 
@@ -234,6 +235,14 @@ class RiskManager:
             ]
             if exclude_parsed_signal_id is not None:
                 duplicate_filters.append(ParsedSignal.id != exclude_parsed_signal_id)
+            # An unexecuted low-confidence hold is not a prior order. A supervisor
+            # confirm for that tweet must still be allowed through this check.
+            duplicate_filters.append(
+                or_(
+                    ParsedSignal.rejection_reason.is_(None),
+                    ParsedSignal.rejection_reason != HELD_FOR_SUPERVISOR,
+                )
+            )
             duplicate_signal = db.execute(
                 select(ParsedSignal)
                 .where(and_(*duplicate_filters))

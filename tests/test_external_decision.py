@@ -22,6 +22,7 @@ from app.models.db_models import ParsedSignal, SignalAction, Trade, Tweet
 from app.parsing.option_guard import is_option_like_ticker
 from app.risk.risk_manager import RiskManager
 from app.services.account_manager import AccountManager
+from app.services.uncertain_tweets import HELD_FOR_SUPERVISOR
 from app.testing.risk_config import make_risk_config
 
 SECRET = "test-secret"
@@ -410,6 +411,41 @@ def _load_proxy():
     return module
 
 
+def test_supervisor_can_confirm_a_held_trade_header(session_factory) -> None:
+    manager, broker = _manager(session_factory)
+    client = _client(session_factory, manager)
+    now = datetime.now(timezone.utc)
+    with session_factory() as db:
+        tweet = Tweet(
+            tweet_id="tw-held",
+            account="CKCapitalxx",
+            text="Trade\n$NVDA maybe",
+            posted_at=now,
+            uncertain=True,
+        )
+        db.add(tweet)
+        db.flush()
+        db.add(
+            ParsedSignal(
+                tweet_pk=tweet.id,
+                source_tweet_id="tw-held",
+                ticker="NVDA",
+                action=SignalAction.BUY,
+                confidence=0.41,
+                raw_text=tweet.text,
+                needs_review=True,
+                review_reason="trade_header_low_conf",
+                rejection_reason=HELD_FOR_SUPERVISOR,
+                manager_id="individual",
+            )
+        )
+        db.commit()
+    placed = _post(client, _buy("tw-held"))
+    assert placed.status_code == 200, placed.text
+    assert placed.json()["trades"][0]["accepted"] is True
+    assert broker.buys == 1
+
+
 def test_option_ticker_and_proxy_path() -> None:
     proxy = _load_proxy()
     assert is_option_like_ticker("AAPL250117C00150000")
@@ -419,6 +455,54 @@ def test_option_ticker_and_proxy_path() -> None:
     assert not proxy.is_proxied_request("GET", "/external/decision")
     assert not proxy.is_proxied_request("POST", "/health")
     assert not proxy.is_proxied_request("POST", "/external/decision/extra")
+
+
+def test_proxy_drains_body_before_keepalive_next_request() -> None:
+    import http.client
+    import socket
+    import threading
+
+    proxy = _load_proxy()
+    server = proxy.ThreadingHTTPServer(("127.0.0.1", 0), proxy.DecisionProxyHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("POST", "/", body=b"{}", headers={"Content-Type": "application/json"})
+        first = conn.getresponse()
+        assert first.status == 404
+        assert first.read() == b"not_found"
+        conn.request(
+            "POST",
+            "/external/decision",
+            body=b'{"tweet_id":"1"}',
+            headers={"Content-Type": "application/json"},
+        )
+        second = conn.getresponse()
+        second_body = second.read()
+        assert second.status != 501
+        assert b"Unsupported method" not in second_body
+        assert second.status == 502
+
+        sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+        try:
+            sock.sendall(
+                b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 70000\r\n\r\n"
+            )
+            data = b""
+            while b"\r\n\r\n" not in data:
+                chunk = sock.recv(4096)
+                assert chunk, "proxy blocked instead of rejecting the oversized body"
+                data += chunk
+        finally:
+            sock.close()
+        head = data.split(b"\r\n", 1)[0]
+        assert b"413" in head
+        assert b"Connection: close" in data
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def test_broker_refuses_option_symbol_before_any_order() -> None:

@@ -3,15 +3,26 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from datetime import datetime, timezone
+from unittest.mock import AsyncMock, MagicMock
 
+from sqlalchemy import select
+
+from app.config.account_managers import AccountManagerConfig
+from app.config.settings import Settings
+from app.execution.mock_broker import MockBroker
 from app.ingestion.service import TweetIngestionService
-from app.models.db_models import SignalAction
-from app.models.schemas import TradeSignal
+from app.models.db_models import ParsedSignal, SignalAction, Trade, Tweet
+from app.models.schemas import IngestedTweet, TradeSignal
+from app.risk.risk_manager import RiskManager
+from app.services.account_manager import AccountManager
+from app.services.uncertain_tweets import HELD_FOR_SUPERVISOR
+from app.services.worker import BotOrchestrator
+from app.testing.risk_config import make_risk_config
 from app.parsing.hybrid_signal_parser import HybridSignalParser
 from app.parsing.ml_action_classifier import ActionPrediction
 from app.services.grokbot_webhook import GrokbotWebhook
 from app.services.uncertain_tweets import is_uncertain_signal
-from unittest.mock import MagicMock
 
 
 def test_webhook_disabled_when_url_missing() -> None:
@@ -184,3 +195,141 @@ async def test_x_login_required_is_one_event_not_every_poll(session_factory) -> 
         await service.poll()
     assert events.count("x_login_required") == 1
     assert events.count("x_feed_down") == 1
+
+
+class _CountingBroker(MockBroker):
+    def __init__(self) -> None:
+        self.buys = 0
+
+    async def buy_limit_at_ask(self, ticker: str, amount_usd: float):
+        self.buys += 1
+        return await super().buy_limit_at_ask(ticker, amount_usd)
+
+
+class _RecordingHook:
+    def __init__(self) -> None:
+        self.events: list[tuple[str, dict]] = []
+        self.enabled = True
+
+    def emit(self, event_type, details, *, dedupe_key=None, clear_keys=()):  # noqa: ANN001
+        self.events.append((event_type, details))
+
+    def clear_prefix(self, prefix: str) -> None:
+        return None
+
+
+def _orchestrator(session_factory, broker, parser, hook):
+    settings = Settings(
+        simulation_mode=True,
+        enable_live_trading=False,
+        trading_window_enabled=False,
+        broker_backend="mock",
+        defer_outside_market_hours=False,
+    )
+    manager = AccountManager(
+        config=AccountManagerConfig(id="individual", robinhood_account="individual"),
+        settings=settings,
+        broker=broker,
+        risk_manager=RiskManager(make_risk_config(trading_window_enabled=False, cooldown_seconds=0)),
+        session_factory=session_factory,
+        logger=logging.getLogger("test"),
+    )
+    return BotOrchestrator(
+        settings=settings,
+        ingestion_service=MagicMock(),
+        parser=parser,
+        managers=[manager],
+        session_factory=session_factory,
+        audit_logger=MagicMock(),
+        logger=logging.getLogger("test"),
+        grokbot_webhook=hook,
+    )
+
+
+def _seed_tweet(session_factory, tweet_id: str, text: str) -> IngestedTweet:
+    now = datetime.now(timezone.utc)
+    with session_factory() as db:
+        row = Tweet(
+            tweet_id=tweet_id,
+            account="CKCapitalxx",
+            text=text,
+            posted_at=now,
+            fetched_at=now,
+        )
+        db.add(row)
+        db.commit()
+        db.refresh(row)
+        return IngestedTweet(
+            tweet_pk=row.id,
+            tweet_id=row.tweet_id,
+            account=row.account,
+            text=row.text,
+            posted_at=row.posted_at,
+            fetched_at=row.fetched_at,
+            is_reply=False,
+            is_retweet=False,
+        )
+
+
+async def test_low_confidence_trade_header_is_held_not_traded(session_factory) -> None:
+    broker = _CountingBroker()
+    hook = _RecordingHook()
+    tweet = _seed_tweet(session_factory, "hold-1", "Trade\n$XYZ looking interesting")
+    signal = TradeSignal(
+        source_tweet_id="hold-1",
+        ticker="XYZ",
+        action=SignalAction.BUY,
+        confidence=0.41,
+        raw_text=tweet.text,
+        needs_review=True,
+        review_reason="trade_header_low_conf",
+    )
+    parser = MagicMock()
+    parser.parse.return_value = [signal]
+    orch = _orchestrator(session_factory, broker, parser, hook)
+    orch.ingestion_service.poll = AsyncMock(return_value=[tweet])
+
+    assert await orch._process_iteration() is True
+    assert broker.buys == 0
+    assert [name for name, _details in hook.events] == ["uncertain_tweet"]
+    parse = hook.events[0][1]["bot_parse"]
+    assert parse["action"] == "BUY"
+    assert parse["tickers"] == ["XYZ"]
+    assert parse["rejection_reason"] == "trade_header_low_conf"
+    with session_factory() as db:
+        stored = db.execute(select(ParsedSignal).where(ParsedSignal.source_tweet_id == "hold-1")).scalar_one()
+        assert stored.needs_review is True
+        assert stored.review_reason == "trade_header_low_conf"
+        assert stored.rejection_reason == HELD_FOR_SUPERVISOR
+        assert stored.action == SignalAction.BUY
+        assert list(db.execute(select(Trade)).scalars()) == []
+        row = db.execute(select(Tweet).where(Tweet.tweet_id == "hold-1")).scalar_one()
+        assert row.uncertain is True
+
+
+async def test_high_confidence_trade_header_still_trades(session_factory) -> None:
+    broker = _CountingBroker()
+    hook = _RecordingHook()
+    tweet = _seed_tweet(session_factory, "hold-2", "Trade\nAdding $XYZ 2% port")
+    signal = TradeSignal(
+        source_tweet_id="hold-2",
+        ticker="XYZ",
+        action=SignalAction.BUY,
+        confidence=0.92,
+        raw_text=tweet.text,
+        needs_review=False,
+        portfolio_allocation_pct=2,
+    )
+    parser = MagicMock()
+    parser.parse.return_value = [signal]
+    orch = _orchestrator(session_factory, broker, parser, hook)
+    orch.ingestion_service.poll = AsyncMock(return_value=[tweet])
+
+    assert await orch._process_iteration() is True
+    assert broker.buys == 1
+    assert hook.events == []
+    with session_factory() as db:
+        trades = list(db.execute(select(Trade)).scalars())
+        assert len(trades) == 1
+        assert trades[0].ticker == "XYZ"
+        assert trades[0].source == "parser"

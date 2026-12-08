@@ -24,6 +24,23 @@ UNCERTAIN_REVIEW_REASONS = frozenset(
 # bot does not trade it; candidate_action keeps what the parser almost did.
 BELOW_NON_HEADER_CONFIDENCE = "below_non_header_confidence"
 
+# Trade-header BUY/SELL under SIGNAL_TRADE_HEADER_REVIEW_CONFIDENCE. Recorded,
+# not sent to the broker. The supervisor (or a person) confirms later.
+HELD_FOR_SUPERVISOR = "held_for_supervisor"
+TRADE_HEADER_LOW_CONF = "trade_header_low_conf"
+
+
+def holds_for_supervisor(signal: TradeSignal) -> bool:
+    """Low-confidence Trade-header BUY/SELL: escalate, do not auto-trade.
+
+    This is the only behavior. There is no flag to turn auto-execution back on.
+    """
+    return (
+        signal.needs_review
+        and signal.review_reason == TRADE_HEADER_LOW_CONF
+        and signal.action in {SignalAction.BUY, SignalAction.SELL}
+    )
+
 
 def is_uncertain_signal(signal: TradeSignal) -> bool:
     if signal.uncertain or signal.uncertain_reason:

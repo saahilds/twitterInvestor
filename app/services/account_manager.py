@@ -35,6 +35,7 @@ from app.services.stop_orders import (
 from app.services.trade_recorder import create_trade_record
 from app.services.trade_status import TradeStatusSync, trade_is_terminal
 from app.services.alerts import AlertService
+from app.services.uncertain_tweets import HELD_FOR_SUPERVISOR, TRADE_HEADER_LOW_CONF
 
 QUEUED_FOR_MARKET_OPEN = "queued_for_market_open"
 QUEUED_FOR_EXTENDED_HOURS_RETRY = "queued_for_extended_hours_retry"
@@ -1026,6 +1027,67 @@ class AccountManager:
                 needs_review=bool(row.needs_review),
                 review_reason=row.review_reason,
             )
+
+    async def record_held_signal(
+        self,
+        signal: TradeSignal,
+        tweet: IngestedTweet,
+    ) -> ManagerExecutionResult:
+        """Persist a low-confidence Trade-header leg and do not place an order."""
+        if self._paused or not self.config.enabled:
+            return ManagerExecutionResult(
+                manager_id=self.id,
+                allowed=False,
+                rejection_reason="manager_paused",
+            )
+        with self.session_factory() as db:
+            parsed_signal = ParsedSignal(
+                tweet_pk=tweet.tweet_pk,
+                source_tweet_id=signal.source_tweet_id,
+                ticker=signal.ticker,
+                action=signal.action,
+                confidence=signal.confidence,
+                strength=signal.strength,
+                score=signal.score,
+                raw_text=signal.raw_text,
+                suggested_trade_usd=signal.suggested_trade_usd,
+                rejection_reason=HELD_FOR_SUPERVISOR,
+                watch_conviction=(
+                    signal.watch_conviction.value if signal.watch_conviction is not None else None
+                ),
+                buy_conviction=(
+                    signal.buy_conviction.value if signal.buy_conviction is not None else None
+                ),
+                target_portfolio_pct=signal.target_portfolio_pct,
+                portfolio_allocation_pct=signal.portfolio_allocation_pct,
+                sell_fraction=signal.sell_fraction,
+                sell_sizing_explicit=signal.sell_sizing_explicit,
+                needs_review=True,
+                review_reason=signal.review_reason or TRADE_HEADER_LOW_CONF,
+                manager_id=self.id,
+            )
+            db.add(parsed_signal)
+            db.flush()
+            parsed_signal_id = parsed_signal.id
+            db.commit()
+        self.logger.info(
+            "signal_held_for_supervisor",
+            extra={
+                "event_type": "signal_held",
+                "manager_id": self.id,
+                "tweet_id": tweet.tweet_id,
+                "ticker": signal.ticker,
+                "action": signal.action.value,
+                "confidence": signal.confidence,
+                "review_reason": signal.review_reason,
+            },
+        )
+        return ManagerExecutionResult(
+            manager_id=self.id,
+            parsed_signal_id=parsed_signal_id,
+            allowed=False,
+            rejection_reason=HELD_FOR_SUPERVISOR,
+        )
 
     async def record_watch(
         self,

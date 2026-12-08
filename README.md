@@ -15,6 +15,7 @@ Minimal, reliability-first trading bot that watches one Twitter/X account, parse
 - Multi-ticker tweets become multiple trades (e.g. add INTC + META, trim ADEA in one post)
 - Conviction-based buy sizing as **% of portfolio equity**: tweet allocation % (e.g. `2% port`, `5% weight`) when stated; otherwise standard/reload/thesis tiers scaled by confidence (capped by cash, never margin)
 - Weekly human review loop for ambiguous/low-confidence tweets → retrain classifier
+- Low-confidence Trade-header legs (under `SIGNAL_TRADE_HEADER_REVIEW_CONFIDENCE`, default 0.5) are recorded and **not** auto-traded. An optional Grokbot supervisor can confirm them. See [docs/GROKBOT_SUPERVISOR.md](docs/GROKBOT_SUPERVISOR.md)
 
 - Broker interface with Robinhood + mock implementations
 - Structured logging to console and rotating file logs
@@ -395,6 +396,10 @@ curl "http://127.0.0.1:8000/signals?limit=50"
 7. Use `POST /pause` to stop new orders immediately — see [Terminal commands — Pause / resume](#pause--resume).
 
 BUY signals place a **limit buy at the ask** (or fractional market per `ORDER_EXECUTION_MODE`). **SELL** signals sell a **fraction of the live position** (trim ≈ 25%, half = 50%, closed/sell = 100%, or explicit `%` in the tweet) only when the ticker is held in Robinhood. Guards: US symbols only, market hours, one trade per tweet, one per ticker per US day, 5-minute cooldown.
+
+## Low-confidence Trade alerts
+
+A post in CK's Trade-header format is auto-traded only when the parser's confidence is at least `SIGNAL_TRADE_HEADER_REVIEW_CONFIDENCE` (default 0.5). Below that, the leg is stored with `needs_review` / `trade_header_low_conf` and `rejection_reason=held_for_supervisor`. No order is sent. If `GROKBOT_WEBHOOK_URL` is set, the bot emits `uncertain_tweet` with the full parse so the supervisor can confirm via signed `POST /external/decision` or escalate to a person. High-confidence Trade-header legs are unchanged. Buys stay sized from settled cash (never margin). Options and shorts are rejected. The decision route stays off unless `EXTERNAL_DECISIONS_ENABLED=true` and `EXTERNAL_DECISION_SECRET` are set, and port 8000 is not published. Details: [docs/GROKBOT_SUPERVISOR.md](docs/GROKBOT_SUPERVISOR.md).
 
 ## Weekly signal labeling
 
