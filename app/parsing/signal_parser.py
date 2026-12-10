@@ -58,6 +58,7 @@ class RuleBasedSignalParser:
             "trim": 3,
             "cut": 3,
             "sell": 3,
+            "exit": 4,
             "close": 4,
             "taking profit": 2,
             "taking the l": 4,

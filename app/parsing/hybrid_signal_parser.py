@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 
 from app.models.db_models import SignalAction
@@ -17,7 +18,7 @@ from app.parsing.sell_fraction import (
 )
 from app.parsing.sell_intent import is_affirmative_sell_intent, is_past_sell_context_only
 from app.parsing.signal_parser import RuleBasedSignalParser
-from app.parsing.signal_segments import SignalSegment, segment_trade_units
+from app.parsing.signal_segments import SignalSegment, bare_equity_tickers, segment_trade_units
 from app.parsing.stop_loss_intent import (
     extract_stop_price,
     extract_stop_sell_fraction,
@@ -25,6 +26,7 @@ from app.parsing.stop_loss_intent import (
     is_stop_move,
     is_stopped_out,
 )
+from app.parsing.text_normalize import extract_action_snippet
 from app.parsing.trade_header import has_trade_header
 
 
@@ -63,17 +65,26 @@ class HybridSignalParser:
     ) -> list[TradeSignal]:
         raw_text = text.strip()
         force_trade = has_trade_header(raw_text)
+        action_lead = extract_action_snippet(raw_text)
         segments = segment_trade_units(raw_text)
         if not segments:
-            # Fall back to rule parser (bare ticker / no cashtag cases).
-            signals = self._rules.parse(
-                raw_text,
-                source_tweet_id,
-                extra_known_tickers=extra_known_tickers,
-            )
             if force_trade:
-                return signals
-            return [self._gate_non_header_trade(signal) for signal in signals]
+                bare_segments = [
+                    SignalSegment(ticker=ticker, local_text=action_lead, start=0, end=len(action_lead))
+                    for ticker in bare_equity_tickers(action_lead)
+                ]
+                if bare_segments:
+                    segments = bare_segments
+            if not segments:
+                # Fall back to rule parser (bare ticker / no cashtag cases).
+                signals = self._rules.parse(
+                    raw_text,
+                    source_tweet_id,
+                    extra_known_tickers=extra_known_tickers,
+                )
+                if force_trade:
+                    return signals
+                return [self._gate_non_header_trade(signal) for signal in signals]
 
         shared_action = self._infer_shared_tweet_action(raw_text, segments)
         # Trade-header multi-ticker: one governing verb/structure applies to all
@@ -81,6 +92,21 @@ class HybridSignalParser:
         if force_trade and shared_action is None and len(segments) > 1:
             if not self._has_mixed_segment_keyword_actions(segments):
                 shared_action = self._infer_structure_first_action(raw_text)
+
+        if force_trade:
+            already = {segment.ticker for segment in segments}
+            for ticker in bare_equity_tickers(action_lead):
+                if ticker in already:
+                    continue
+                segments.append(
+                    SignalSegment(
+                        ticker=ticker,
+                        local_text=raw_text,
+                        start=0,
+                        end=len(raw_text),
+                    )
+                )
+                already.add(ticker)
 
         signals = [
             self._classify_segment(
@@ -95,7 +121,27 @@ class HybridSignalParser:
             )
             for segment in segments
         ]
-        return RuleBasedSignalParser._dedupe_signals(signals)
+        parsed = RuleBasedSignalParser._dedupe_signals(signals)
+        if force_trade:
+            bare = set(bare_equity_tickers(action_lead))
+            cashtags = {
+                match.group(1).upper()
+                for match in re.finditer(r"\$([A-Za-z]{1,5}(?:\.[A-Za-z])?)\b", raw_text)
+            }
+            for signal in parsed:
+                if signal.ticker and signal.ticker.upper() in bare and signal.ticker.upper() not in cashtags:
+                    signal.needs_review = True
+                    signal.review_reason = "trade_header_bare_ticker"
+                    signal.uncertain = True
+                    signal.uncertain_reason = "trade_header_bare_ticker"
+                    if signal.action not in {SignalAction.BUY, SignalAction.SELL}:
+                        signal.action = (
+                            SignalAction.SELL
+                            if is_affirmative_sell_intent(raw_text)
+                            and not is_affirmative_buy_intent(raw_text)
+                            else SignalAction.BUY
+                        )
+        return parsed
 
     def _keyword_action(self, text: str) -> SignalAction | None:
         normalized = text.lower()

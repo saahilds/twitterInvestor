@@ -35,6 +35,7 @@ from app.services.stop_orders import (
 from app.services.trade_recorder import create_trade_record
 from app.services.trade_status import TradeStatusSync, trade_is_terminal
 from app.services.alerts import AlertService
+from app.execution.whole_share import WHOLE_SHARE_QTY_ZERO
 from app.services.uncertain_tweets import HELD_FOR_SUPERVISOR, TRADE_HEADER_LOW_CONF
 
 QUEUED_FOR_MARKET_OPEN = "queued_for_market_open"
@@ -54,6 +55,14 @@ _DEFERRED_RETRYABLE_PREFIXES = (
 )
 
 _HARD_BROKER_FAIL_STATUSES = frozenset({"failed", "rejected"})
+
+
+def _is_whole_share_zero(order_result: BrokerOrderResult) -> bool:
+    raw = order_result.raw_response or {}
+    parts = [order_result.error_message or "", str(raw.get("error") or "")]
+    return WHOLE_SHARE_QTY_ZERO in " ".join(parts)
+
+
 _EH_RETRY_SKIP_ERROR_MARKERS = (
     "holding_unavailable",
     "missing_sell_quantity",
@@ -83,6 +92,7 @@ class AccountManager:
         logger: logging.Logger,
         trade_status_sync: TradeStatusSync | None = None,
         alert_service: AlertService | None = None,
+        grokbot_webhook: object | None = None,
     ) -> None:
         self.config = config
         self.settings = settings
@@ -92,6 +102,7 @@ class AccountManager:
         self.logger = logger
         self.trade_status_sync = trade_status_sync
         self.alert_service = alert_service
+        self.grokbot_webhook = grokbot_webhook
         self._paused = False
 
     @property
@@ -500,6 +511,24 @@ class AccountManager:
                     "error": order_result.error_message,
                 },
             )
+            if self.grokbot_webhook is not None and _is_whole_share_zero(order_result):
+                emit = getattr(self.grokbot_webhook, "emit", None)
+                if callable(emit):
+                    emit(
+                        WHOLE_SHARE_QTY_ZERO,
+                        {
+                            "ticker": signal.ticker,
+                            "action": signal.action.value,
+                            "amount_usd": trade_amount,
+                            "tweet_id": tweet.tweet_id,
+                            "reason": WHOLE_SHARE_QTY_ZERO,
+                            "text": (
+                                f"{signal.ticker} {signal.action.value} is below one share "
+                                "after a fractional rejection. Nothing was sent."
+                            ),
+                        },
+                        dedupe_key=f"{WHOLE_SHARE_QTY_ZERO}:{tweet.tweet_id}:{signal.ticker}",
+                    )
             if self.alert_service and self.alert_service.on_worker_errors:
                 await self.alert_service.send(
                     "trade_failed",

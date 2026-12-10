@@ -3,8 +3,12 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from app.parsing.option_guard import is_plain_equity_ticker
+
 # Cashtags including class shares like $BRK.B
 _CASHTAG = re.compile(r"\$([A-Za-z]{1,5}(?:\.[A-Za-z])?)\b")
+# "$$13.94" is a price, not two cashtags. Collapse before scanning.
+_DOUBLE_DOLLAR_PRICE = re.compile(r"\${2,}(?=\d)")
 
 # Start of a new trade action — used to split multi-ticker tweets.
 # Match at line starts *or* after sentence punctuation so
@@ -17,8 +21,10 @@ _ACTION_BOUNDARY = re.compile(
     r"trimming|trimmed|trim\b|"
     r"cutting|cut\b|"
     r"selling|sold|sell\b|"
+    r"exited|exiting|exit\b|"
     r"closing|closed|close\b|"
     r"entered|entering|opened|opening|"
+    r"\d+(?:\.\d+)?%\s*position(?:\s+in)?|"
     r"taking profit|took (?:a |the )?position|starter|"
     r"tak(?:e|ing|es)\s+the\s+l|took\s+the\s+l|"
     r"scaling|scale in|reducing|reduced|reduce\b|"
@@ -44,7 +50,7 @@ def segment_trade_units(text: str) -> list[SignalSegment]:
     segment per cashtag. Single-cashtag tweets return one segment over the
     full actionable text.
     """
-    stripped = text.strip()
+    stripped = _DOUBLE_DOLLAR_PRICE.sub("$", text.strip())
     if not stripped:
         return []
 
@@ -137,6 +143,75 @@ def _snap_split_to_whitespace(text: str, mid: int, lo: int, hi: int) -> int:
                 return right
             right += 1
     return mid
+
+
+# All-caps tokens that are English, not tickers, in a Trade-header post.
+_BARE_TICKER_STOPLIST = frozenset(
+    {
+        "TRADE",
+        "BUY",
+        "SELL",
+        "BUYING",
+        "SELLING",
+        "BOUGHT",
+        "SOLD",
+        "EXIT",
+        "EXITED",
+        "I",
+        "THE",
+        "ETF",
+        "CEO",
+        "A",
+        "AN",
+        "AND",
+        "OR",
+        "TO",
+        "IN",
+        "ON",
+        "AT",
+        "FOR",
+        "OF",
+        "MY",
+        "IT",
+        "IS",
+        "BE",
+        "WE",
+        "US",
+        "ALL",
+        "NEW",
+        "NOT",
+        "HEY",
+        "GUYS",
+        "IF",
+        "SO",
+        "BUT",
+        "WITH",
+        "FROM",
+        "THIS",
+        "THAT",
+        "HERE",
+        "JUST",
+        "OUT",
+        "UP",
+        "DAY",
+    }
+)
+
+
+def bare_equity_tickers(text: str) -> list[str]:
+    """Uppercase 2–5 letter tokens that can be equity tickers, in appearance order.
+
+    One-letter tokens are skipped. ``Taking the L`` would otherwise become a
+    ticker, and real one-letter names are still read when written as ``$F``.
+    """
+    found: list[str] = []
+    for match in re.finditer(r"\b([A-Z]{2,5})\b", text):
+        token = match.group(1)
+        if token in _BARE_TICKER_STOPLIST or not is_plain_equity_ticker(token):
+            continue
+        if token not in found:
+            found.append(token)
+    return found
 
 
 def _dedupe_segments(segments: list[SignalSegment]) -> list[SignalSegment]:

@@ -46,6 +46,7 @@ _PHRASE_DEFAULTS: tuple[tuple[str, float], ...] = (
     ("sell all", 1.0),
     ("out of", 1.0),
     ("sell", 1.0),
+    ("exit", 1.0),
 )
 
 
@@ -96,6 +97,7 @@ def has_explicit_sell_sizing(text: str) -> bool:
         "sell all",
         "out of",
         "sell",
+        "exit",
     )
     return any(keyword_match_pattern(phrase).search(snippet) for phrase in full_exit_phrases)
 
@@ -112,6 +114,13 @@ def infer_sell_fraction(text: str, *, default_fraction: float = 1.0) -> float:
         if start_pct > end_pct > 0:
             return min(1.0, max(0.0, (start_pct - end_pct) / start_pct))
 
+    # "Exited $RGTZ for a 2% loss" is a full exit. The percent is P&L, not size.
+    if keyword_match_pattern("exit").search(snippet) or keyword_match_pattern("exit").search(full):
+        for phrase, fraction in _WORD_FRACTIONS:
+            if phrase in snippet and phrase != "50%":
+                return fraction
+        return 1.0
+
     # Target-weight trims are sized in risk; fall through to phrase defaults (e.g. trim→0.25).
     if infer_target_portfolio_pct(text) is not None:
         for phrase, fraction in sorted(_PHRASE_DEFAULTS, key=lambda item: len(item[0]), reverse=True):
@@ -122,6 +131,9 @@ def infer_sell_fraction(text: str, *, default_fraction: float = 1.0) -> float:
         return min(1.0, max(0.0, default_fraction))
 
     for match in _PERCENT.finditer(snippet):
+        after = snippet[match.end() : match.end() + 16]
+        if re.match(r"\s*(?:loss|gain|winner|loser|profit|down|up)\b", after):
+            continue
         pct = float(match.group(1))
         if pct > 0:
             return min(1.0, pct / 100.0)

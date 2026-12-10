@@ -395,7 +395,7 @@ curl "http://127.0.0.1:8000/signals?limit=50"
 6. Start the bot and monitor `logs/bot.log`, `GET /trades`, `GET /signals`.
 7. Use `POST /pause` to stop new orders immediately — see [Terminal commands — Pause / resume](#pause--resume).
 
-BUY signals place a **limit buy at the ask** (or fractional market per `ORDER_EXECUTION_MODE`). **SELL** signals sell a **fraction of the live position** (trim ≈ 25%, half = 50%, closed/sell = 100%, or explicit `%` in the tweet) only when the ticker is held in Robinhood. Guards: US symbols only, market hours, one trade per tweet, one per ticker per US day, 5-minute cooldown.
+BUY signals place a **limit buy at the ask** (or fractional market per `ORDER_EXECUTION_MODE`). **SELL** signals sell a **fraction of the live position** (trim ≈ 25%, half = 50%, closed/sell/exit = 100%, or explicit `%` in the tweet) only when the ticker is held in Robinhood. If Robinhood rejects a fractional open (`You cannot open new fractional positions on this stock`), the bot retries **once** as whole shares: `floor(dollars / limit price)` for buys and `floor(shares)` for sells, never above settled cash and never above shares held. If that floor is 0, the trade is rejected as `whole_share_qty_zero` and a Grokbot event is sent. Inverse and leveraged ETFs (RGTZ, IONZ, and the rest) are bought and sold like any other US ETF. Guards: US symbols only, no options, no short sales, market hours, one trade per tweet, one per ticker per US day, 5-minute cooldown. During regular hours (9:30–16:00 ET) live orders send `market_hours=regular_hours` and `extendedHours=false` together — sending extended hours in that window is what produced Robinhood's "Extended hours and market hours mismatch" on the Dec 3 VICR buy.
 
 ## Low-confidence Trade alerts
 

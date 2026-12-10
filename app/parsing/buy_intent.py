@@ -84,6 +84,7 @@ _AFFIRMATIVE_BUY = (
     r"\bscale in\b",
     r"\bgoing long\b",
     r"\b% port\b",
+    r"\b\d+(?:\.\d+)?%\s*position\s+in\b",
     r"\bport in\b",
     r"%\s*weight\b",
     r"\bgot back into\b",

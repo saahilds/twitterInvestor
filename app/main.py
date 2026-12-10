@@ -119,6 +119,7 @@ if settings.broker_backend == "mock":
                 logger=logger,
                 trade_status_sync=None,
                 alert_service=alert_service,
+                grokbot_webhook=grokbot_webhook,
             )
         )
 else:
@@ -148,6 +149,7 @@ else:
                 logger=logger,
                 trade_status_sync=trade_status,
                 alert_service=alert_service,
+                grokbot_webhook=grokbot_webhook,
             )
         )
 

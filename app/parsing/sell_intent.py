@@ -59,6 +59,7 @@ _AFFIRMATIVE_SELL = (
     r"\bsold my\b",
     r"\bsold have\b",
     word_family_regex("sell"),
+    word_family_regex("exit"),
     word_family_regex("trim"),
     word_family_regex("cut"),
     r"\bclosed out\b",
