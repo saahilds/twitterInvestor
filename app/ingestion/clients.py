@@ -706,7 +706,12 @@ def _row_to_tweet(row: dict) -> TweetData | None:
     if not tweet_id:
         return None
 
-    text = (row.get("text") or "").strip()
+    from app.parsing.x_chrome import strip_x_page_chrome
+
+    raw_text = (row.get("text") or "").strip()
+    # Retweets keep their original text so another account's post is not
+    # rewritten into something that looks like our own alert.
+    text = raw_text if row.get("isRetweet") else strip_x_page_chrome(raw_text)
     absolute_url = href if isinstance(href, str) and href.startswith("http") else f"https://x.com{href}"
     return TweetData(
         tweet_id=tweet_id,

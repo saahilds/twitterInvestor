@@ -15,6 +15,7 @@ _DOWN_TO_WEIGHT = re.compile(
     re.IGNORECASE,
 )
 _PERCENT = re.compile(r"(\d+(?:\.\d+)?)\s*(?:%|percent|pct)\b", re.IGNORECASE)
+_NUMERIC_FRACTION = re.compile(r"\b(\d+)\s*/\s*(\d+)\b")
 _WORD_FRACTIONS: tuple[tuple[str, float], ...] = (
     ("three quarters", 0.75),
     ("two thirds", 2 / 3),
@@ -89,6 +90,8 @@ def has_explicit_sell_sizing(text: str) -> bool:
         return True
     if any(phrase in snippet for phrase, _ in _WORD_FRACTIONS):
         return True
+    if _numeric_fraction(snippet) is not None:
+        return True
     full_exit_phrases = (
         "closed out",
         "close out",
@@ -113,6 +116,10 @@ def infer_sell_fraction(text: str, *, default_fraction: float = 1.0) -> float:
         end_pct = float(from_to.group(2))
         if start_pct > end_pct > 0:
             return min(1.0, max(0.0, (start_pct - end_pct) / start_pct))
+
+    numeric = _numeric_fraction(snippet) or _numeric_fraction(full)
+    if numeric is not None:
+        return numeric
 
     # "Exited $RGTZ for a 2% loss" is a full exit. The percent is P&L, not size.
     if keyword_match_pattern("exit").search(snippet) or keyword_match_pattern("exit").search(full):
@@ -147,3 +154,15 @@ def infer_sell_fraction(text: str, *, default_fraction: float = 1.0) -> float:
             return fraction
 
     return min(1.0, max(0.0, default_fraction))
+
+
+def _numeric_fraction(text: str) -> float | None:
+    """``1/3``, ``1/2``, ``2/3``, ``3/4`` — a share of the position, not a price."""
+    match = _NUMERIC_FRACTION.search(text)
+    if match is None:
+        return None
+    numerator = int(match.group(1))
+    denominator = int(match.group(2))
+    if denominator <= 0 or numerator <= 0:
+        return None
+    return min(1.0, numerator / denominator)

@@ -36,6 +36,7 @@ from app.services.trade_recorder import create_trade_record
 from app.services.trade_status import TradeStatusSync, trade_is_terminal
 from app.services.alerts import AlertService
 from app.execution.whole_share import WHOLE_SHARE_QTY_ZERO
+from app.services.swing_position import open_swing_shares
 from app.services.uncertain_tweets import HELD_FOR_SUPERVISOR, TRADE_HEADER_LOW_CONF
 
 QUEUED_FOR_MARKET_OPEN = "queued_for_market_open"
@@ -55,6 +56,26 @@ _DEFERRED_RETRYABLE_PREFIXES = (
 )
 
 _HARD_BROKER_FAIL_STATUSES = frozenset({"failed", "rejected"})
+
+
+def _cap_holding_to_swing(holding: BrokerHolding, swing_shares: float) -> BrokerHolding:
+    """Sell at most the swing lot, and never more than the account currently holds."""
+    capped = min(max(0.0, holding.quantity), max(0.0, swing_shares))
+    if holding.quantity <= 0:
+        scale = 0.0
+    else:
+        scale = capped / holding.quantity
+    market = holding.market_value * scale if holding.market_value is not None else None
+    return BrokerHolding(
+        ticker=holding.ticker,
+        quantity=capped,
+        average_cost=holding.average_cost,
+        last_price=holding.last_price,
+        market_value=market,
+        cost_basis=holding.cost_basis * scale,
+        unrealized_pnl=(holding.unrealized_pnl * scale) if holding.unrealized_pnl is not None else None,
+        unrealized_pnl_pct=holding.unrealized_pnl_pct,
+    )
 
 
 def _is_whole_share_zero(order_result: BrokerOrderResult) -> bool:
@@ -161,11 +182,29 @@ class AccountManager:
         # CK sleeve notional for % sizing — never full RH equity.
         portfolio_value_usd = self.settings.resolved_ck_portfolio_usd
         holding: BrokerHolding | None = None
-        if isinstance(self.broker, RobinhoodBroker):
-            if signal.action == SignalAction.BUY:
-                cash_available_usd = await asyncio.to_thread(self.broker.get_cash_available_usd)
-            elif signal.action == SignalAction.SELL and signal.ticker:
-                holding = await self._fetch_holding(signal.ticker)
+        if isinstance(self.broker, RobinhoodBroker) and signal.action == SignalAction.BUY:
+            cash_available_usd = await asyncio.to_thread(self.broker.get_cash_available_usd)
+        if signal.action == SignalAction.SELL and signal.ticker and callable(
+            getattr(self.broker, "get_holding", None)
+        ):
+            holding = await self._fetch_holding(signal.ticker)
+
+        if signal.swing_exit and signal.action == SignalAction.SELL and signal.ticker:
+            with self.session_factory() as db:
+                swing_shares = open_swing_shares(
+                    db, ticker=signal.ticker, manager_id=self.id
+                )
+            if swing_shares is None or swing_shares <= 0 or holding is None:
+                signal.needs_review = True
+                signal.review_reason = "swing_exit_unmatched"
+                held = await self.record_held_signal(
+                    signal,
+                    tweet,
+                    rejection_reason="swing_exit_unmatched",
+                )
+                self._emit_swing_exit_hold(signal, tweet)
+                return held
+            holding = _cap_holding_to_swing(holding, swing_shares)
 
         # Admin correct/add uses wall-clock so GTC can place outside RTH.
         # Worker path keeps tweet.posted_at so catch-up does not backfill after hours.
@@ -373,10 +412,28 @@ class AccountManager:
         sell_quantity = risk_result.sell_quantity
 
         if signal.action == SignalAction.SELL:
-            live_sell = await self._resolve_live_sell_order(
-                signal.ticker or "",
-                risk_result.sell_fraction or 1.0,
-            )
+            if signal.swing_exit and holding is not None:
+                from app.risk.portfolio_sizing import resolve_max_sell_notional_usd
+                from app.risk.sell_sizing import resolve_sell_order
+
+                max_sell_notional = max(
+                    self.risk_manager.config.min_sell_notional_usd,
+                    resolve_max_sell_notional_usd(
+                        portfolio_value_usd,
+                        self.risk_manager.config.max_sell_notional_pct,
+                    ),
+                )
+                live_sell = resolve_sell_order(
+                    holding,
+                    risk_result.sell_fraction or 1.0,
+                    max_trade_size_usd=max_sell_notional,
+                    min_trade_notional_usd=self.risk_manager.config.min_sell_notional_usd,
+                )
+            else:
+                live_sell = await self._resolve_live_sell_order(
+                    signal.ticker or "",
+                    risk_result.sell_fraction or 1.0,
+                )
             if live_sell is None:
                 order_result = BrokerOrderResult(
                     status="failed",
@@ -1061,6 +1118,8 @@ class AccountManager:
         self,
         signal: TradeSignal,
         tweet: IngestedTweet,
+        *,
+        rejection_reason: str = HELD_FOR_SUPERVISOR,
     ) -> ManagerExecutionResult:
         """Persist a low-confidence Trade-header leg and do not place an order."""
         if self._paused or not self.config.enabled:
@@ -1080,7 +1139,7 @@ class AccountManager:
                 score=signal.score,
                 raw_text=signal.raw_text,
                 suggested_trade_usd=signal.suggested_trade_usd,
-                rejection_reason=HELD_FOR_SUPERVISOR,
+                rejection_reason=rejection_reason,
                 watch_conviction=(
                     signal.watch_conviction.value if signal.watch_conviction is not None else None
                 ),
@@ -1115,7 +1174,7 @@ class AccountManager:
             manager_id=self.id,
             parsed_signal_id=parsed_signal_id,
             allowed=False,
-            rejection_reason=HELD_FOR_SUPERVISOR,
+            rejection_reason=rejection_reason,
         )
 
     async def record_watch(
@@ -1253,10 +1312,35 @@ class AccountManager:
         """Return CK sleeve notional for % math (legacy helper name kept for callers)."""
         return self.settings.resolved_ck_portfolio_usd
 
+    def _emit_swing_exit_hold(self, signal: TradeSignal, tweet: IngestedTweet) -> None:
+        hook = self.grokbot_webhook
+        emit = getattr(hook, "emit", None)
+        if not callable(emit):
+            return
+        emit(
+            "uncertain_tweet",
+            {
+                "tweet_id": tweet.tweet_id,
+                "tweet_url": f"https://x.com/{tweet.account}/status/{tweet.tweet_id}",
+                "tweet_text": tweet.text,
+                "posted_at": tweet.posted_at.isoformat(),
+                "ingested_at": tweet.fetched_at.isoformat(),
+                "bot_parse": {
+                    "action": "SELL",
+                    "tickers": [signal.ticker],
+                    "confidence": signal.confidence,
+                    "sell_fraction": signal.sell_fraction,
+                    "rejection_reason": "swing_exit_unmatched",
+                },
+            },
+            dedupe_key=f"uncertain_tweet:{tweet.tweet_id}:swing_exit",
+        )
+
     async def _fetch_holding(self, ticker: str) -> BrokerHolding | None:
-        if not isinstance(self.broker, RobinhoodBroker):
+        getter = getattr(self.broker, "get_holding", None)
+        if not callable(getter):
             return None
-        holding, error = await asyncio.to_thread(self.broker.get_holding, ticker)
+        holding, error = await asyncio.to_thread(getter, ticker)
         if error:
             self.logger.warning(
                 "holdings_fetch_failed",

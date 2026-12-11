@@ -21,6 +21,8 @@ from app.risk.portfolio_sizing import (
 from app.risk.sell_sizing import holding_market_value_usd, resolve_sell_order, sell_fraction_to_target_weight
 from app.parsing.option_guard import is_option_like_ticker
 from app.services.uncertain_tweets import HELD_FOR_SUPERVISOR
+
+_NOT_A_PRIOR_ORDER = frozenset({HELD_FOR_SUPERVISOR, "swing_exit_unmatched"})
 from app.services.recognized_tickers import RecognizedTickerRegistry
 from app.services.watchlist import WatchlistRegistry
 
@@ -240,7 +242,7 @@ class RiskManager:
             duplicate_filters.append(
                 or_(
                     ParsedSignal.rejection_reason.is_(None),
-                    ParsedSignal.rejection_reason != HELD_FOR_SUPERVISOR,
+                    ParsedSignal.rejection_reason.notin_(_NOT_A_PRIOR_ORDER),
                 )
             )
             duplicate_signal = db.execute(

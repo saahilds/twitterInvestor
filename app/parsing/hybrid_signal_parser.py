@@ -27,7 +27,8 @@ from app.parsing.stop_loss_intent import (
     is_stopped_out,
 )
 from app.parsing.text_normalize import extract_action_snippet
-from app.parsing.trade_header import has_trade_header
+from app.parsing.trade_header import TradeHeaderKind, classify_trade_header, has_trade_header
+from app.parsing.x_chrome import strip_x_page_chrome
 
 
 class HybridSignalParser:
@@ -63,7 +64,12 @@ class HybridSignalParser:
         *,
         extra_known_tickers: Iterable[str] | None = None,
     ) -> list[TradeSignal]:
-        raw_text = text.strip()
+        raw_text = strip_x_page_chrome(text.strip())
+        header_kind = classify_trade_header(raw_text)
+        if header_kind == TradeHeaderKind.OPTIONS:
+            return [
+                self._rules._ignore_signal(raw_text, source_tweet_id, reason_score=0)
+            ]
         force_trade = has_trade_header(raw_text)
         action_lead = extract_action_snippet(raw_text)
         segments = segment_trade_units(raw_text)
@@ -141,6 +147,17 @@ class HybridSignalParser:
                             and not is_affirmative_buy_intent(raw_text)
                             else SignalAction.BUY
                         )
+        if header_kind in {TradeHeaderKind.EXIT, TradeHeaderKind.SWING_EXIT}:
+            for signal in parsed:
+                if not signal.ticker:
+                    continue
+                signal.action = SignalAction.SELL
+                signal.swing_exit = header_kind == TradeHeaderKind.SWING_EXIT
+                signal.needs_review = False
+                signal.review_reason = None
+                fraction = infer_sell_fraction(signal.raw_text or raw_text)
+                signal.sell_fraction = fraction
+                signal.sell_sizing_explicit = has_explicit_sell_sizing(signal.raw_text or raw_text)
         return parsed
 
     def _keyword_action(self, text: str) -> SignalAction | None:
