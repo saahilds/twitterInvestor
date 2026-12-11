@@ -36,7 +36,7 @@ from app.risk.market_hours import (
 from app.services.account_manager import AccountManager
 from app.services.alerts import AlertService
 from app.services.grokbot_webhook import GrokbotWebhook
-from app.services.uncertain_tweets import build_bot_parse, is_uncertain_signal
+from app.services.uncertain_tweets import build_bot_parse, holds_for_supervisor, is_uncertain_signal
 from app.services.audit import ExecutionAuditLogger
 from app.services.daily_digest import DailyDigestService
 from app.services.heartbeat import HeartbeatPinger
@@ -336,6 +336,13 @@ class BotOrchestrator:
             self._notify_uncertain_tweet(tweet, ordered)
             for signal in ordered:
                 if signal.action == SignalAction.IGNORE:
+                    continue
+
+                if holds_for_supervisor(signal):
+                    for manager in self.managers:
+                        if not manager.config.enabled:
+                            continue
+                        await manager.record_held_signal(signal, tweet)
                     continue
 
                 if signal.action == SignalAction.WATCH:

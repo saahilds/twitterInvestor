@@ -36,25 +36,25 @@ def is_proxied_request(method: str, path: str) -> bool:
 class DecisionProxyHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
+    def handle_one_request(self) -> None:
+        # One handler instance serves the whole keep-alive connection.
+        self._body_consumed = False
+        self._body_bytes = b""
+        self._oversized = False
+        super().handle_one_request()
+
     def do_POST(self) -> None:  # noqa: N802
+        if not self._consume_request_body():
+            return
         if not is_proxied_request("POST", self.path):
             self._reject(404, b"not_found")
             return
-        try:
-            length = int(self.headers.get("Content-Length", "0") or "0")
-        except ValueError:
-            self._reject(400, b"bad_content_length")
-            return
-        if length < 0 or length > _MAX_BODY_BYTES:
-            self._reject(413, b"body_too_large")
-            return
-        body = self.rfile.read(length) if length else b""
         headers = {
             name: value
             for name in _FORWARDED_HEADERS
             if (value := self.headers.get(name))
         }
-        request = Request(UPSTREAM, data=body, headers=headers, method="POST")
+        request = Request(UPSTREAM, data=self._body_bytes, headers=headers, method="POST")
         try:
             with urlopen(request, timeout=30) as response:
                 payload = response.read()
@@ -70,21 +70,70 @@ class DecisionProxyHandler(BaseHTTPRequestHandler):
         self._send(status, payload, content_type)
 
     def do_GET(self) -> None:  # noqa: N802
-        self._reject(404, b"not_found")
+        self._reject_unread(404, b"not_found")
 
     def do_PUT(self) -> None:  # noqa: N802
-        self._reject(404, b"not_found")
+        self._reject_unread(404, b"not_found")
 
     def do_DELETE(self) -> None:  # noqa: N802
-        self._reject(404, b"not_found")
+        self._reject_unread(404, b"not_found")
 
-    def _reject(self, status: int, body: bytes) -> None:
-        self._send(status, body, "text/plain; charset=utf-8")
+    def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
+        # 501 and other base-class errors must not leave a body on the socket.
+        if not self._body_consumed and not self._consume_request_body():
+            return
+        super().send_error(code, message, explain)
 
-    def _send(self, status: int, body: bytes, content_type: str) -> None:
+    def _reject_unread(self, status: int, body: bytes) -> None:
+        if not self._consume_request_body():
+            return
+        self._reject(status, body)
+
+    def _declared_length(self) -> int | None:
+        raw = self.headers.get("Content-Length")
+        if raw is None or str(raw).strip() == "":
+            return 0
+        try:
+            return int(str(raw).strip())
+        except ValueError:
+            return None
+
+    def _consume_request_body(self) -> bool:
+        """Read Content-Length bytes so the next keep-alive request stays intact.
+
+        Returns False when this method already sent the response (oversized or
+        unreadable length). Those responses close the connection.
+        """
+        if self._body_consumed:
+            return not self._oversized
+        self._body_consumed = True
+        length = self._declared_length()
+        if length is None or length < 0:
+            self._reject(400, b"bad_content_length", close=True)
+            return False
+        if length > _MAX_BODY_BYTES:
+            self._oversized = True
+            self._reject(413, b"body_too_large", close=True)
+            return False
+        if length:
+            self._body_bytes = self.rfile.read(length)
+            if len(self._body_bytes) < length:
+                self._body_bytes = b""
+                self._reject(400, b"short_body", close=True)
+                return False
+        return True
+
+    def _reject(self, status: int, body: bytes, *, close: bool = False) -> None:
+        self._send(status, body, "text/plain; charset=utf-8", close=close)
+
+    def _send(self, status: int, body: bytes, content_type: str, *, close: bool = False) -> None:
+        if close:
+            self.close_connection = True
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
+        if close:
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(body)
 

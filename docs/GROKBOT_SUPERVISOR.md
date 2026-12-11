@@ -92,7 +92,7 @@ Trade fills, digest checkpoints, and ordinary risk rejections are **not** forwar
 
 Evaluated on each **newly ingested** tweet in the live poll (not historical backfill):
 
-1. **Held.** A leg with `needs_review` and `review_reason` of `trade_header_low_conf` (Trade-header post whose buy/sell confidence is under `SIGNAL_TRADE_HEADER_REVIEW_CONFIDENCE`, default 0.5) or `stop_missing_price` (stop setup with no price). These still follow the existing execution path: a low-confidence Trade-header BUY/SELL is placed and also shown in the dashboard review queue. The event tells the supervisor what the bot guessed. A later decision that repeats that ticker is rejected by the duplicate-tweet risk check.
+1. **Held, not traded.** A Trade-header BUY/SELL whose confidence is under `SIGNAL_TRADE_HEADER_REVIEW_CONFIDENCE` (default 0.5) is `needs_review` / `trade_header_low_conf`. The bot records the leg (`rejection_reason=held_for_supervisor`) and does **not** place an order. The same `uncertain_tweet` event carries the full `bot_parse` so the supervisor can confirm with `POST /external/decision` or hand it to Saahil. High-confidence Trade-header legs (at or above that threshold, `needs_review` false) still auto-trade. There is no flag to turn the low-confidence auto-trade back on. A stop setup with no price (`stop_missing_price`) is also flagged uncertain; it is not a Trade-header confidence hold.
 2. **Dropped for low confidence.** A BUY/SELL candidate **without** a Trade header whose confidence is under `SIGNAL_NON_HEADER_MIN_CONFIDENCE` (default 0.90), and which the parser did **not** turn into a watch. The stored action stays `IGNORE` (the bot does not trade it). `bot_parse.action` is the candidate action the gate suppressed, and `rejection_reason` is `below_non_header_confidence`.
 
 Not uncertain:
@@ -257,6 +257,8 @@ Check from a network that is **not** on your tailnet:
 - `GET https://<node>.ts.net/health` → `404` from the proxy (the bot's `/health` is not on the internet).
 - `POST https://<node>.ts.net/external/decision` with no signature → `401` from the bot (the proxy forwarded it).
 - `GET https://<node>.ts.net/external/decision` → `404`.
+
+The proxy reads and discards `Content-Length` (up to 64 KiB) before every early reply, including 404. A rejected POST cannot leave its body on the keep-alive connection for the next request. A larger body gets `413` and `Connection: close`.
 
 `tailscale funnel --set-path=/external/decision` is an alternative only if `tailscale funnel --help` lists `--set-path` **and** you have confirmed `/health` on the public URL does not reach the bot. The proxy does not depend on that flag.
 
