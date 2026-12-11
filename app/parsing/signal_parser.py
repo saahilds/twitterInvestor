@@ -18,6 +18,7 @@ from app.parsing.sell_intent import is_affirmative_sell_intent
 from app.parsing.signal_segments import SignalSegment, segment_trade_units
 from app.parsing.stop_loss_intent import is_stop_loss_setup
 from app.parsing.watch_conviction import WatchConviction, infer_watch_conviction
+from app.parsing.x_chrome import strip_x_page_chrome
 from app.parsing.word_forms import keyword_match_pattern
 
 
@@ -58,6 +59,7 @@ class RuleBasedSignalParser:
             "trim": 3,
             "cut": 3,
             "sell": 3,
+            "exit": 4,
             "close": 4,
             "taking profit": 2,
             "taking the l": 4,
@@ -75,7 +77,7 @@ class RuleBasedSignalParser:
         extra_known_tickers: Iterable[str] | None = None,
     ) -> list[TradeSignal]:
         """Parse a tweet into one or more trade signals (multi-ticker aware)."""
-        raw_text = text.strip()
+        raw_text = strip_x_page_chrome(text.strip())
         known_tickers = self.known_tickers
         if extra_known_tickers:
             known_tickers = self.known_tickers | {ticker.upper() for ticker in extra_known_tickers}

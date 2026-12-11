@@ -15,6 +15,7 @@ _DOWN_TO_WEIGHT = re.compile(
     re.IGNORECASE,
 )
 _PERCENT = re.compile(r"(\d+(?:\.\d+)?)\s*(?:%|percent|pct)\b", re.IGNORECASE)
+_NUMERIC_FRACTION = re.compile(r"\b(\d+)\s*/\s*(\d+)\b")
 _WORD_FRACTIONS: tuple[tuple[str, float], ...] = (
     ("three quarters", 0.75),
     ("two thirds", 2 / 3),
@@ -46,6 +47,7 @@ _PHRASE_DEFAULTS: tuple[tuple[str, float], ...] = (
     ("sell all", 1.0),
     ("out of", 1.0),
     ("sell", 1.0),
+    ("exit", 1.0),
 )
 
 
@@ -88,6 +90,8 @@ def has_explicit_sell_sizing(text: str) -> bool:
         return True
     if any(phrase in snippet for phrase, _ in _WORD_FRACTIONS):
         return True
+    if _numeric_fraction(snippet) is not None:
+        return True
     full_exit_phrases = (
         "closed out",
         "close out",
@@ -96,6 +100,7 @@ def has_explicit_sell_sizing(text: str) -> bool:
         "sell all",
         "out of",
         "sell",
+        "exit",
     )
     return any(keyword_match_pattern(phrase).search(snippet) for phrase in full_exit_phrases)
 
@@ -112,6 +117,17 @@ def infer_sell_fraction(text: str, *, default_fraction: float = 1.0) -> float:
         if start_pct > end_pct > 0:
             return min(1.0, max(0.0, (start_pct - end_pct) / start_pct))
 
+    numeric = _numeric_fraction(snippet) or _numeric_fraction(full)
+    if numeric is not None:
+        return numeric
+
+    # "Exited $RGTZ for a 2% loss" is a full exit. The percent is P&L, not size.
+    if keyword_match_pattern("exit").search(snippet) or keyword_match_pattern("exit").search(full):
+        for phrase, fraction in _WORD_FRACTIONS:
+            if phrase in snippet and phrase != "50%":
+                return fraction
+        return 1.0
+
     # Target-weight trims are sized in risk; fall through to phrase defaults (e.g. trim→0.25).
     if infer_target_portfolio_pct(text) is not None:
         for phrase, fraction in sorted(_PHRASE_DEFAULTS, key=lambda item: len(item[0]), reverse=True):
@@ -122,6 +138,9 @@ def infer_sell_fraction(text: str, *, default_fraction: float = 1.0) -> float:
         return min(1.0, max(0.0, default_fraction))
 
     for match in _PERCENT.finditer(snippet):
+        after = snippet[match.end() : match.end() + 16]
+        if re.match(r"\s*(?:loss|gain|winner|loser|profit|down|up)\b", after):
+            continue
         pct = float(match.group(1))
         if pct > 0:
             return min(1.0, pct / 100.0)
@@ -135,3 +154,15 @@ def infer_sell_fraction(text: str, *, default_fraction: float = 1.0) -> float:
             return fraction
 
     return min(1.0, max(0.0, default_fraction))
+
+
+def _numeric_fraction(text: str) -> float | None:
+    """``1/3``, ``1/2``, ``2/3``, ``3/4`` — a share of the position, not a price."""
+    match = _NUMERIC_FRACTION.search(text)
+    if match is None:
+        return None
+    numerator = int(match.group(1))
+    denominator = int(match.group(2))
+    if denominator <= 0 or numerator <= 0:
+        return None
+    return min(1.0, numerator / denominator)

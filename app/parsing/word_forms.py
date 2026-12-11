@@ -10,6 +10,8 @@ _IRREGULAR_FORMS: dict[str, frozenset[str]] = {
     "sell": frozenset({"sell", "sells", "selling", "sold"}),
     # Bare "close" is too common in English ("close to"); require closed/closing/closes.
     "close": frozenset({"closed", "closes", "closing"}),
+    # "exit" looks like CVC (x-i-t) but does not double the t.
+    "exit": frozenset({"exit", "exits", "exited", "exiting"}),
 }
 
 # Single-token keywords that should stay exact (not verb-inflected).

@@ -12,6 +12,14 @@ from app.execution.robinhood_accounts import (
     summarize_account,
 )
 from app.execution.buying_power import fetch_robinhood_cash_available_usd
+from app.execution.whole_share import (
+    WHOLE_SHARE_QTY_ZERO,
+    broker_error_text,
+    is_fractional_rejection,
+    open_fractional_allowed,
+    whole_share_quantity,
+    whole_shares_to_sell,
+)
 from app.parsing.option_guard import is_option_like_ticker
 from app.execution.holdings import (
     BrokerHolding,
@@ -411,25 +419,41 @@ class RobinhoodBroker:
 
         quantity = round(amount_usd / ask, 6)
         market_hours, extended = self._session_order_flags()
+        limit_price = float(rh.stocks.round_price(ask))
+        # Size whole shares off the limit we will actually pay, so notional
+        # stays within the cash-capped dollar amount.
+        whole = whole_share_quantity(amount_usd, limit_price)
         # Extended + 24H sessions are whole-share only on Robinhood.
-        if market_hours != TradingSession.REGULAR.value:
-            quantity = float(int(quantity))
+        if market_hours != TradingSession.REGULAR.value or self._open_fractional_allowed(symbol) is False:
+            quantity = float(whole)
         if quantity <= 0:
-            raise ValueError("below_minimum_notional")
+            raise ValueError(WHOLE_SHARE_QTY_ZERO)
 
-        limit_price = rh.stocks.round_price(ask)
         # order_buy_limit omits market_hours (defaults to regular_hours) which
         # mismatches extendedHours=true — call order() with an explicit session.
-        response = rh.orders.order(
+        # VICR on 2026-12-03 12:54 ET failed because extendedHours was always
+        # true during regular hours. Flags must be a matched pair.
+        response = self._order_limit(
             symbol=symbol,
             quantity=quantity,
             side="buy",
-            limitPrice=limit_price,
-            account_number=self._account_number,
-            timeInForce=self._time_in_force(quantity=quantity),
-            extendedHours=extended,
+            limit_price=limit_price,
             market_hours=market_hours,
+            extended=extended,
         )
+        error = broker_error_text(response)
+        if error and is_fractional_rejection(error) and quantity != float(whole):
+            if whole < 1:
+                raise ValueError(WHOLE_SHARE_QTY_ZERO)
+            quantity = float(whole)
+            response = self._order_limit(
+                symbol=symbol,
+                quantity=quantity,
+                side="buy",
+                limit_price=limit_price,
+                market_hours=market_hours,
+                extended=extended,
+            )
 
         order_id = None
         if isinstance(response, dict):
@@ -495,35 +519,112 @@ class RobinhoodBroker:
         raise ValueError(f"ask_price_unavailable:{symbol}")
 
     def _submit_buy_order(self, ticker: str, amount_usd: float) -> dict:
-        # Dollar buys are always fractional-capable; Robinhood rejects GTC on them.
+        # Dollar buys are fractional. If the name cannot open a fractional
+        # position, place one whole-share order instead (same cash cap).
+        symbol = ticker.upper()
+        market_hours, extended = self._session_order_flags()
+        if self._open_fractional_allowed(symbol) is False or market_hours != TradingSession.REGULAR.value:
+            return self._submit_limit_buy_at_ask(symbol, amount_usd)
         response = rh.orders.order_buy_fractional_by_price(
-            symbol=ticker,
+            symbol=symbol,
             amountInDollars=amount_usd,
             account_number=self._account_number,
             timeInForce=self._time_in_force(quantity=0.5),
+            extendedHours=extended,
+            market_hours=market_hours,
         )
-        if isinstance(response, dict):
-            return response
-        return {"response": response}
+        if not isinstance(response, dict):
+            response = {"response": response}
+        error = broker_error_text(response)
+        if error and is_fractional_rejection(error):
+            return self._submit_limit_buy_at_ask(symbol, amount_usd)
+        return response
 
     def _submit_sell_order(self, ticker: str, quantity: float) -> dict:
         market_hours, extended = self._session_order_flags()
         qty = float(quantity)
-        if market_hours != TradingSession.REGULAR.value:
-            qty = float(int(qty))
-            if qty <= 0:
-                raise ValueError("below_minimum_notional")
-        response = rh.orders.order_sell_fractional_by_quantity(
-            symbol=ticker,
-            quantity=qty,
-            account_number=self._account_number,
-            timeInForce=self._time_in_force(quantity=qty),
-            extendedHours=extended,
-            market_hours=market_hours,
-        )
+        held = qty
+        whole = whole_shares_to_sell(qty, held=held)
+        fractional_ok = self._open_fractional_allowed(ticker.upper())
+        if market_hours != TradingSession.REGULAR.value or fractional_ok is False:
+            if whole < 1:
+                raise ValueError(WHOLE_SHARE_QTY_ZERO)
+            qty = float(whole)
+        elif qty <= 0:
+            raise ValueError("below_minimum_notional")
+        response = self._sell_quantity(ticker, qty, market_hours=market_hours, extended=extended)
+        error = broker_error_text(response)
+        if error and is_fractional_rejection(error) and qty != float(whole):
+            if whole < 1:
+                raise ValueError(WHOLE_SHARE_QTY_ZERO)
+            response = self._sell_quantity(
+                ticker, float(whole), market_hours=market_hours, extended=extended
+            )
+        return response
+
+    def _order_limit(
+        self,
+        *,
+        symbol: str,
+        quantity: float,
+        side: str,
+        limit_price: float,
+        market_hours: str,
+        extended: bool,
+    ) -> dict:
+        try:
+            response = rh.orders.order(
+                symbol=symbol,
+                quantity=quantity,
+                side=side,
+                limitPrice=limit_price,
+                account_number=self._account_number,
+                timeInForce=self._time_in_force(quantity=quantity),
+                extendedHours=extended,
+                market_hours=market_hours,
+            )
+        except Exception as exc:
+            if is_fractional_rejection(str(exc)):
+                return {"detail": str(exc)}
+            raise
         if isinstance(response, dict):
             return response
         return {"response": response}
+
+    def _sell_quantity(self, ticker: str, qty: float, *, market_hours: str, extended: bool) -> dict:
+        try:
+            response = rh.orders.order_sell_fractional_by_quantity(
+                symbol=ticker,
+                quantity=qty,
+                account_number=self._account_number,
+                timeInForce=self._time_in_force(quantity=qty),
+                extendedHours=extended,
+                market_hours=market_hours,
+            )
+        except Exception as exc:
+            if is_fractional_rejection(str(exc)):
+                return {"detail": str(exc)}
+            raise
+        if isinstance(response, dict):
+            return response
+        return {"response": response}
+
+    def _open_fractional_allowed(self, symbol: str) -> bool | None:
+        stocks = getattr(rh, "stocks", None)
+        getter = getattr(stocks, "get_instruments_by_symbols", None)
+        if not callable(getter):
+            return None
+        try:
+            rows = getter(symbol)
+        except Exception:
+            return None
+        if isinstance(rows, list) and rows:
+            instrument = rows[0]
+        elif isinstance(rows, dict):
+            instrument = rows
+        else:
+            return None
+        return open_fractional_allowed(instrument)
 
     async def sell_stop_loss(
         self,

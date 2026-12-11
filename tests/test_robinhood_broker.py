@@ -6,6 +6,12 @@ from app.execution.robinhood_broker import RobinhoodBroker
 
 
 def test_submit_buy_order_uses_instance_account_number(monkeypatch) -> None:
+    from app.risk.market_hours import TradingSession
+
+    monkeypatch.setattr(
+        "app.execution.robinhood_broker.trading_session",
+        lambda moment=None: TradingSession.REGULAR,
+    )
     captured: dict = {}
 
     def fake_buy(**kwargs):

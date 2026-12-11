@@ -15,6 +15,8 @@ from app.models.schemas import TradeSignal
 UNCERTAIN_REVIEW_REASONS = frozenset(
     {
         "trade_header_low_conf",
+        "trade_header_bare_ticker",
+        "swing_exit_unmatched",
         "stop_missing_price",
     }
 )
@@ -28,6 +30,10 @@ BELOW_NON_HEADER_CONFIDENCE = "below_non_header_confidence"
 # not sent to the broker. The supervisor (or a person) confirms later.
 HELD_FOR_SUPERVISOR = "held_for_supervisor"
 TRADE_HEADER_LOW_CONF = "trade_header_low_conf"
+TRADE_HEADER_BARE_TICKER = "trade_header_bare_ticker"
+_HELD_REVIEW_REASONS = frozenset(
+    {TRADE_HEADER_LOW_CONF, TRADE_HEADER_BARE_TICKER, "swing_exit_unmatched"}
+)
 
 
 def holds_for_supervisor(signal: TradeSignal) -> bool:
@@ -37,7 +43,7 @@ def holds_for_supervisor(signal: TradeSignal) -> bool:
     """
     return (
         signal.needs_review
-        and signal.review_reason == TRADE_HEADER_LOW_CONF
+        and signal.review_reason in _HELD_REVIEW_REASONS
         and signal.action in {SignalAction.BUY, SignalAction.SELL}
     )
 

@@ -55,6 +55,7 @@ Sends run on a background thread (3s timeout, then 0.25s and 0.5s backoff, two r
 | `watchdog_restarted` | `scripts/runner/watchdog.sh` restarted the service, or systemd's own restart count increased | `reason` |
 | `watchdog_gave_up` | Watchdog hit its max X-feed restarts and stopped restarting | `reason` |
 | `uncertain_tweet` | A newly ingested target-account tweet was held or dropped for low confidence / ambiguity. See the rule below | `tweet_id`, `tweet_url`, `tweet_text`, `posted_at`, `ingested_at`, `bot_parse` |
+| `whole_share_qty_zero` | A fractional order was rejected (or the name is not fractionally tradable) and `floor(dollars / price)` or `floor(shares)` is 0, so nothing was sent | `ticker`, `action`, `amount_usd`, `tweet_id`, `reason`, `text` |
 
 `bot_parse`:
 
@@ -93,7 +94,8 @@ Trade fills, digest checkpoints, and ordinary risk rejections are **not** forwar
 Evaluated on each **newly ingested** tweet in the live poll (not historical backfill):
 
 1. **Held, not traded.** A Trade-header BUY/SELL whose confidence is under `SIGNAL_TRADE_HEADER_REVIEW_CONFIDENCE` (default 0.5) is `needs_review` / `trade_header_low_conf`. The bot records the leg (`rejection_reason=held_for_supervisor`) and does **not** place an order. The same `uncertain_tweet` event carries the full `bot_parse` so the supervisor can confirm with `POST /external/decision` or hand it to Saahil. High-confidence Trade-header legs (at or above that threshold, `needs_review` false) still auto-trade. There is no flag to turn the low-confidence auto-trade back on. A stop setup with no price (`stop_missing_price`) is also flagged uncertain; it is not a Trade-header confidence hold.
-2. **Dropped for low confidence.** A BUY/SELL candidate **without** a Trade header whose confidence is under `SIGNAL_NON_HEADER_MIN_CONFIDENCE` (default 0.90), and which the parser did **not** turn into a watch. The stored action stays `IGNORE` (the bot does not trade it). `bot_parse.action` is the candidate action the gate suppressed, and `rejection_reason` is `below_non_header_confidence`.
+2. **Bare ticker under a Trade header.** `🚨Trade🚨 Buying RGTZ` has no `$`. The bot picks up a plausible all-caps equity token of 2–5 letters and holds it with `review_reason=trade_header_bare_ticker`. Macro and finance acronyms such as `CPI`, `EMA`, `RR`, `CFO`, `DCA`, `IPO`, `AX`, `NSA`, `DOWN`, and `CNN` are excluded. Tweets without a Trade header still ignore unknown bare tickers. `🚨Swing trade🚨` and `🚨Swing Trade Exit🚨` are trade headers. `🚨Options Trade🚨` is not. A swing exit sells only the shares this bot bought on that swing; if those shares are not in the database the leg is held as `swing_exit_unmatched` and an `uncertain_tweet` is sent. Leading X page chrome (`Name`, `@handle`, `31s`, `Subscribers`) is removed before the header is read. Reposts are left unchanged.
+3. **Dropped for low confidence.** A BUY/SELL candidate **without** a Trade header whose confidence is under `SIGNAL_NON_HEADER_MIN_CONFIDENCE` (default 0.90), and which the parser did **not** turn into a watch. The stored action stays `IGNORE` (the bot does not trade it). `bot_parse.action` is the candidate action the gate suppressed, and `rejection_reason` is `below_non_header_confidence`.
 
 Not uncertain:
 

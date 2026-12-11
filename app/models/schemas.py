@@ -44,6 +44,8 @@ class TradeSignal(BaseModel):
     uncertain_reason: str | None = None
     candidate_action: SignalAction | None = None
     candidate_confidence: float | None = None
+    # Swing Trade Exit: sell only this bot's swing shares, not the whole account.
+    swing_exit: bool = False
 
 
 class RiskCheckResult(BaseModel):
