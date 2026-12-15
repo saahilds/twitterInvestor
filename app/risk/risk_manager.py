@@ -143,6 +143,8 @@ class RiskManager:
             normalized_trade, sell_quantity = sized
             is_new_ticker = holding is None or holding.quantity >= 0
         elif signal.cover_short:
+            if self.config.live_trading_enabled and cash_available_usd is None:
+                return RiskCheckResult(allowed=False, reason="insufficient_cash_data")
             sized = self._size_short_cover(
                 signal,
                 ticker=ticker,

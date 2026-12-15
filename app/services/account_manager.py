@@ -1313,10 +1313,15 @@ class AccountManager:
                     simulation=not self.settings.live_trading_enabled,
                     raw_response={"error": "missing_sell_quantity", "ticker": ticker},
                 )
-            if open_short and limit_price:
+            if open_short:
                 seller = getattr(self.broker, "sell_limit", None)
-                if callable(seller):
+                if callable(seller) and limit_price:
                     return await seller(ticker, sell_quantity, limit_price)
+                return BrokerOrderResult(
+                    status="failed",
+                    simulation=not self.settings.live_trading_enabled,
+                    raw_response={"error": "missing_short_limit", "ticker": ticker},
+                )
             return await self.broker.sell_market(
                 ticker=ticker,
                 quantity=sell_quantity,

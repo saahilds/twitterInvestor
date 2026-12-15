@@ -17,7 +17,11 @@ from app.parsing.sell_fraction import (
     infer_target_portfolio_pct,
 )
 from app.parsing.sell_intent import is_affirmative_sell_intent, is_past_sell_context_only
-from app.parsing.short_intent import extract_limit_price, is_short_cover, is_short_open
+from app.parsing.short_intent import (
+    extract_limit_price_for_ticker,
+    is_short_cover_for_ticker,
+    is_short_open_for_ticker,
+)
 from app.parsing.signal_parser import RuleBasedSignalParser
 from app.parsing.signal_segments import SignalSegment, bare_equity_tickers, segment_trade_units
 from app.parsing.stop_loss_intent import (
@@ -257,6 +261,7 @@ class HybridSignalParser:
             segment,
             source_tweet_id,
             full_tweet=full_tweet,
+            force_trade=force_trade,
         )
         if short_signal is not None:
             return short_signal
@@ -491,15 +496,15 @@ class HybridSignalParser:
         )
 
     def _short_context(self, segment: SignalSegment, full_tweet: str | None) -> str:
-        """Local text plus a short lookbehind so a shared 'Shorted' still applies.
+        """Local text plus a short lookbehind for a shared 'Shorted $A and $B'.
 
-        The lookbehind stays near this cashtag, so a quoted alert later in the
-        post does not turn earlier commentary tickers into shorts.
+        The lookbehind stays near this cashtag. Price and intent still have to
+        name this ticker; a prior short line alone is not enough.
         """
         local = segment.local_text
         if not full_tweet:
             return local
-        start = max(0, segment.start - 160)
+        start = max(0, segment.start - 80)
         window = full_tweet[start : segment.end]
         if local and local not in window:
             return f"{window}\n{local}"
@@ -511,19 +516,43 @@ class HybridSignalParser:
         source_tweet_id: str,
         *,
         full_tweet: str | None,
+        force_trade: bool,
     ) -> TradeSignal | None:
         if not segment.ticker:
             return None
-        context = self._short_context(segment, full_tweet)
         local = segment.local_text
-        cover = is_short_cover(local) or is_short_cover(context)
-        opening = is_short_open(local) or is_short_open(context)
+        context = self._short_context(segment, full_tweet)
+        cover = is_short_cover_for_ticker(local, segment.ticker) or is_short_cover_for_ticker(
+            context, segment.ticker
+        )
+        opening = is_short_open_for_ticker(local, segment.ticker) or is_short_open_for_ticker(
+            context, segment.ticker
+        )
         if not cover and not opening:
             return None
-        price = extract_limit_price(local) or extract_limit_price(context)
+        # Same gate as stop-loss: only Trade-header posts auto-trade shorts.
+        if not force_trade:
+            return self._rules._ignore_signal(
+                local,
+                source_tweet_id,
+                reason_score=0,
+                ticker=segment.ticker,
+            )
+        # Price/size can sit just past a segment cut ("Shorted $PANW with 1%
+        # port at $433.97" before the next cashtag). Prefer local, then a
+        # short forward window from this cashtag in the full tweet.
+        price = extract_limit_price_for_ticker(local, segment.ticker)
+        if price is None:
+            price = extract_limit_price_for_ticker(context, segment.ticker)
+        if price is None and full_tweet:
+            forward = full_tweet[segment.start : min(len(full_tweet), segment.end + 80)]
+            price = extract_limit_price_for_ticker(forward, segment.ticker)
         allocation = infer_portfolio_allocation_pct(local)
         if allocation is None:
             allocation = infer_portfolio_allocation_pct(context, allow_from_to=False)
+        if allocation is None and full_tweet:
+            forward = full_tweet[segment.start : min(len(full_tweet), segment.end + 80)]
+            allocation = infer_portfolio_allocation_pct(forward, allow_from_to=False)
         if cover:
             return TradeSignal(
                 source_tweet_id=source_tweet_id,
