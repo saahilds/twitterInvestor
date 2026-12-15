@@ -207,6 +207,25 @@ def migrate_parsed_signals_deferred_orders(engine: Engine) -> None:
             )
 
 
+def migrate_parsed_signals_short_fields(engine: Engine) -> None:
+    inspector = inspect(engine)
+    if "parsed_signals" not in inspector.get_table_names():
+        return
+    existing = {column["name"] for column in inspector.get_columns("parsed_signals")}
+    additions: list[tuple[str, str]] = [
+        ("open_short", "BOOLEAN DEFAULT 0"),
+        ("cover_short", "BOOLEAN DEFAULT 0"),
+        ("entry_price", "FLOAT"),
+    ]
+    with engine.begin() as connection:
+        for column_name, column_type in additions:
+            if column_name in existing:
+                continue
+            connection.execute(
+                text(f"ALTER TABLE parsed_signals ADD COLUMN {column_name} {column_type}")
+            )
+
+
 def migrate_supervisor_columns(engine: Engine) -> None:
     """Source markers, uncertain-tweet flag, and the idempotent decision table."""
     inspector = inspect(engine)
@@ -252,4 +271,5 @@ def run_migrations(engine: Engine) -> None:
     migrate_admin_action_dismissals_table(engine)
     migrate_open_stop_orders_table(engine)
     migrate_parsed_signals_deferred_orders(engine)
+    migrate_parsed_signals_short_fields(engine)
     migrate_supervisor_columns(engine)

@@ -53,6 +53,14 @@ class RiskConfig:
     watchlist_max_conviction_score: float = 5.0
 
 
+_PENDING_SHORT_STATUSES = frozenset(
+    {"submitted", "open", "queued", "pending", "partially_filled", "simulated"}
+)
+_LIVE_PENDING_SHORT_STATUSES = frozenset(
+    {"submitted", "open", "queued", "pending", "partially_filled"}
+)
+
+
 class RiskManager:
     """Minimal risk checks for Phase 1 safety."""
 
@@ -81,6 +89,8 @@ class RiskManager:
         as_of: datetime | None = None,
         admin_override: bool = False,
         exclude_parsed_signal_id: int | None = None,
+        open_short_market_value_usd: float | None = None,
+        short_book_known: bool = True,
     ) -> RiskCheckResult:
         if signal.action == SignalAction.IGNORE:
             return RiskCheckResult(allowed=False, reason="parser_action_ignore")
@@ -120,7 +130,30 @@ class RiskManager:
         sell_fraction: float | None = None
         sell_quantity: float | None = None
         buy_conviction: BuyConviction | None = None
-        if signal.action == SignalAction.SELL:
+        if signal.open_short:
+            sized = self._size_short_open(
+                signal,
+                ticker=ticker,
+                portfolio=portfolio,
+                holding=holding,
+                min_notional=min_notional,
+            )
+            if isinstance(sized, RiskCheckResult):
+                return sized
+            normalized_trade, sell_quantity = sized
+            is_new_ticker = holding is None or holding.quantity >= 0
+        elif signal.cover_short:
+            sized = self._size_short_cover(
+                signal,
+                ticker=ticker,
+                portfolio=portfolio,
+                holding=holding,
+            )
+            if isinstance(sized, RiskCheckResult):
+                return sized
+            normalized_trade, sell_quantity = sized
+            is_new_ticker = False
+        elif signal.action == SignalAction.SELL:
             if holding is None or holding.quantity <= 0:
                 return RiskCheckResult(allowed=False, reason=f"not_in_portfolio:{ticker}")
             market_value = holding_market_value_usd(holding)
@@ -193,6 +226,19 @@ class RiskManager:
         ):
             return RiskCheckResult(allowed=False, reason="exceeds_cash")
 
+        if signal.open_short:
+            if self.config.live_trading_enabled and not short_book_known:
+                return RiskCheckResult(allowed=False, reason="short_positions_unknown")
+            if cash_available_usd is None:
+                if self.config.live_trading_enabled:
+                    return RiskCheckResult(allowed=False, reason="insufficient_cash_data")
+            else:
+                # Open short market value plus orders not yet in the position book.
+                exposure = float(open_short_market_value_usd or 0.0)
+                exposure += self._pending_short_notional(db, manager_id=manager_id)
+                if exposure + normalized_trade > float(cash_available_usd) + 0.01:
+                    return RiskCheckResult(allowed=False, reason="short_exceeds_cash")
+
         # Dashboard correct/add-leg is an intentional operator action; skip
         # idempotency guards that would block re-placing a failed/misparsed leg.
         if not admin_override:
@@ -207,13 +253,17 @@ class RiskManager:
                     reason=f"duplicate_tweet:{signal.source_tweet_id}:{ticker}",
                 )
 
-            if self._daily_ticker_limit_reached(ticker, db, manager_id=manager_id):
+            # A cover closes risk the short already opened. The daily cap and
+            # cooldown stay on the open so the same name is not re-shorted.
+            if not signal.cover_short and self._daily_ticker_limit_reached(
+                ticker, db, manager_id=manager_id
+            ):
                 return RiskCheckResult(allowed=False, reason=f"daily_limit:{ticker}")
 
             now = datetime.now(timezone.utc)
 
             cooldown_cutoff = now - timedelta(seconds=self.config.cooldown_seconds)
-            recent_trade = db.execute(
+            recent_trade = None if signal.cover_short else db.execute(
                 select(Trade)
                 .where(
                     and_(
@@ -228,36 +278,41 @@ class RiskManager:
             if recent_trade is not None:
                 return RiskCheckResult(allowed=False, reason=f"cooldown_active:{ticker}")
 
-            duplicate_cutoff = now - timedelta(seconds=self.config.duplicate_window_seconds)
-            duplicate_filters = [
-                ParsedSignal.ticker == ticker,
-                ParsedSignal.action == signal.action,
-                ParsedSignal.manager_id == manager_id,
-                ParsedSignal.created_at >= duplicate_cutoff,
-            ]
-            if exclude_parsed_signal_id is not None:
-                duplicate_filters.append(ParsedSignal.id != exclude_parsed_signal_id)
-            # An unexecuted low-confidence hold is not a prior order. A supervisor
-            # confirm for that tweet must still be allowed through this check.
-            duplicate_filters.append(
-                or_(
-                    ParsedSignal.rejection_reason.is_(None),
-                    ParsedSignal.rejection_reason.notin_(_NOT_A_PRIOR_ORDER),
+            if not signal.cover_short:
+                duplicate_cutoff = now - timedelta(seconds=self.config.duplicate_window_seconds)
+                duplicate_filters = [
+                    ParsedSignal.ticker == ticker,
+                    ParsedSignal.action == signal.action,
+                    ParsedSignal.manager_id == manager_id,
+                    ParsedSignal.created_at >= duplicate_cutoff,
+                ]
+                if exclude_parsed_signal_id is not None:
+                    duplicate_filters.append(ParsedSignal.id != exclude_parsed_signal_id)
+                # An unexecuted low-confidence hold is not a prior order. A supervisor
+                # confirm for that tweet must still be allowed through this check.
+                duplicate_filters.append(
+                    or_(
+                        ParsedSignal.rejection_reason.is_(None),
+                        ParsedSignal.rejection_reason.notin_(_NOT_A_PRIOR_ORDER),
+                    )
                 )
-            )
-            duplicate_signal = db.execute(
-                select(ParsedSignal)
-                .where(and_(*duplicate_filters))
-                .order_by(ParsedSignal.created_at.desc())
-                .limit(1)
-            ).scalar_one_or_none()
-            if duplicate_signal is not None:
-                return RiskCheckResult(
-                    allowed=False,
-                    reason=f"duplicate_signal:{ticker}:{signal.action.value}",
-                )
+                duplicate_signal = db.execute(
+                    select(ParsedSignal)
+                    .where(and_(*duplicate_filters))
+                    .order_by(ParsedSignal.created_at.desc())
+                    .limit(1)
+                ).scalar_one_or_none()
+                if duplicate_signal is not None:
+                    return RiskCheckResult(
+                        allowed=False,
+                        reason=f"duplicate_signal:{ticker}:{signal.action.value}",
+                    )
 
-        if signal.action == SignalAction.SELL:
+        if signal.open_short:
+            reason = "short_open"
+        elif signal.cover_short:
+            reason = "short_cover"
+        elif signal.action == SignalAction.SELL:
             pct = int(round((sell_fraction or 0) * 100))
             reason = f"sell_{pct}pct_portfolio"
         else:
@@ -270,6 +325,73 @@ class RiskManager:
             sell_fraction=sell_fraction,
             sell_quantity=sell_quantity,
         )
+
+    def _size_short_open(
+        self,
+        signal: TradeSignal,
+        *,
+        ticker: str,
+        portfolio: float,
+        holding: BrokerHolding | None,
+        min_notional: float,
+    ) -> RiskCheckResult | tuple[float, float]:
+        if holding is not None and holding.quantity > 0:
+            return RiskCheckResult(allowed=False, reason=f"already_long:{ticker}")
+        price = signal.entry_price
+        if price is None or price <= 0:
+            return RiskCheckResult(allowed=False, reason="missing_short_price")
+        pct = signal.portfolio_allocation_pct
+        if pct is None:
+            pct = self.config.default_buy_allocation_pct
+        notional = round(float(portfolio) * (float(pct) / 100.0), 2)
+        if notional <= 0 or notional < min_notional:
+            return RiskCheckResult(allowed=False, reason="invalid_short_size")
+        quantity = notional / float(price)
+        if quantity <= 0:
+            return RiskCheckResult(allowed=False, reason="invalid_short_size")
+        return notional, quantity
+
+    def _size_short_cover(
+        self,
+        signal: TradeSignal,
+        *,
+        ticker: str,
+        portfolio: float,
+        holding: BrokerHolding | None,
+    ) -> RiskCheckResult | tuple[float, float]:
+        if holding is None or holding.quantity >= 0:
+            return RiskCheckResult(allowed=False, reason=f"no_short_to_cover:{ticker}")
+        short_qty = abs(float(holding.quantity))
+        price = signal.entry_price or holding.last_price
+        if price is None or price <= 0:
+            return RiskCheckResult(allowed=False, reason="missing_cover_price")
+        requested = short_qty
+        if signal.portfolio_allocation_pct is not None:
+            notional = float(portfolio) * (float(signal.portfolio_allocation_pct) / 100.0)
+            requested = min(short_qty, notional / float(price))
+        elif signal.sell_fraction is not None and signal.sell_fraction > 0:
+            requested = min(short_qty, short_qty * float(signal.sell_fraction))
+        requested = min(requested, short_qty)
+        if requested <= 0:
+            return RiskCheckResult(allowed=False, reason="invalid_cover_size")
+        return round(requested * float(price), 2), requested
+
+    def _pending_short_notional(self, db: Session, *, manager_id: str) -> float:
+        statuses = (
+            _LIVE_PENDING_SHORT_STATUSES
+            if self.config.live_trading_enabled
+            else _PENDING_SHORT_STATUSES
+        )
+        amounts = db.execute(
+            select(Trade.amount_usd)
+            .join(ParsedSignal, Trade.parsed_signal_id == ParsedSignal.id)
+            .where(
+                ParsedSignal.open_short.is_(True),
+                Trade.manager_id == manager_id,
+                Trade.status.in_(statuses),
+            )
+        ).scalars().all()
+        return float(sum(amount or 0.0 for amount in amounts))
 
     def _resolve_trade_size(
         self,

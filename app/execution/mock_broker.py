@@ -17,6 +17,30 @@ class MockBroker:
     ) -> BrokerOrderResult:
         return self._simulated_result("sell", ticker, quantity=quantity, amount_usd=amount_usd)
 
+    async def sell_limit(
+        self, ticker: str, quantity: float, limit_price: float
+    ) -> BrokerOrderResult:
+        amount = round(quantity * limit_price, 2)
+        return self._simulated_result(
+            "sell_limit",
+            ticker,
+            quantity=quantity,
+            amount_usd=amount,
+            limit_price=limit_price,
+        )
+
+    async def buy_quantity(
+        self, ticker: str, quantity: float, limit_price: float
+    ) -> BrokerOrderResult:
+        amount = round(quantity * limit_price, 2)
+        return self._simulated_result(
+            "buy_quantity",
+            ticker,
+            quantity=quantity,
+            amount_usd=amount,
+            limit_price=limit_price,
+        )
+
     async def buy_limit_at_ask(self, ticker: str, amount_usd: float) -> BrokerOrderResult:
         return self._simulated_result("buy_limit_at_ask", ticker, amount_usd=amount_usd)
 
@@ -27,9 +51,10 @@ class MockBroker:
         *,
         amount_usd: float | None = None,
         quantity: float | None = None,
+        limit_price: float | None = None,
     ) -> BrokerOrderResult:
         simulated_ask = 50.0
-        if side == "sell":
+        if side in {"sell", "sell_limit", "buy_quantity"}:
             if quantity is None or quantity <= 0:
                 raise ValueError("sell_market requires quantity")
             resolved_qty = quantity
@@ -39,9 +64,14 @@ class MockBroker:
                 raise ValueError("buy orders require amount_usd")
             resolved_qty = round(amount_usd / simulated_ask, 6)
             resolved_amount = amount_usd
-        order_type = "limit_at_ask" if side == "buy_limit_at_ask" else (
-            "fractional_market_quantity" if side == "sell" else "fractional_market"
-        )
+        if side == "buy_limit_at_ask":
+            order_type = "limit_at_ask"
+        elif side in {"sell_limit", "buy_quantity"}:
+            order_type = "limit_quantity"
+        elif side == "sell":
+            order_type = "fractional_market_quantity"
+        else:
+            order_type = "fractional_market"
         return enrich_broker_order_result(
             BrokerOrderResult(
                 status="simulated",
@@ -55,7 +85,7 @@ class MockBroker:
                     "quantity": resolved_qty,
                     "order_type": order_type,
                     "ask": simulated_ask,
-                    "limit_price": simulated_ask,
+                    "limit_price": limit_price if limit_price is not None else simulated_ask,
                 },
             ),
             order_execution_mode=order_type,

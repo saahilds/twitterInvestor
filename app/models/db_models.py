@@ -87,6 +87,9 @@ class ParsedSignal(Base):
     manager_id: Mapped[str] = mapped_column(String(32), index=True, default="individual")
     source: Mapped[str] = mapped_column(String(32), default="parser", index=True)
     rationale: Mapped[str | None] = mapped_column(Text, nullable=True)
+    open_short: Mapped[bool] = mapped_column(Boolean, default=False)
+    cover_short: Mapped[bool] = mapped_column(Boolean, default=False)
+    entry_price: Mapped[float | None] = mapped_column(Float, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)
 
     tweet: Mapped[Tweet] = relationship(back_populates="parsed_signals")

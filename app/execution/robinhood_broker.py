@@ -62,6 +62,22 @@ class RobinhoodBroker:
     ) -> BrokerOrderResult:
         return await self._place_order("sell", ticker, quantity=quantity, amount_usd=amount_usd)
 
+    async def sell_limit(
+        self, ticker: str, quantity: float, limit_price: float
+    ) -> BrokerOrderResult:
+        """Limit sell that can open a short. Does not require a long position."""
+        return await self._place_limit_quantity(
+            "sell", ticker, quantity=quantity, limit_price=limit_price
+        )
+
+    async def buy_quantity(
+        self, ticker: str, quantity: float, limit_price: float
+    ) -> BrokerOrderResult:
+        """Limit buy of an exact share count, used to cover a short."""
+        return await self._place_limit_quantity(
+            "buy", ticker, quantity=quantity, limit_price=limit_price
+        )
+
     async def buy_limit_at_ask(self, ticker: str, amount_usd: float) -> BrokerOrderResult:
         if is_option_like_ticker(ticker):
             return BrokerOrderResult(
@@ -312,6 +328,111 @@ class RobinhoodBroker:
                 ),
                 order_execution_mode=mode,
             )
+
+    async def _place_limit_quantity(
+        self,
+        side: str,
+        ticker: str,
+        *,
+        quantity: float,
+        limit_price: float,
+    ) -> BrokerOrderResult:
+        mode = "limit_quantity"
+        if is_option_like_ticker(ticker):
+            return BrokerOrderResult(
+                status="failed",
+                simulation=not self.settings.live_trading_enabled,
+                error_message="options_not_supported",
+                raw_response={"error": "options_not_supported", "ticker": ticker},
+            )
+        if quantity <= 0 or limit_price <= 0:
+            return BrokerOrderResult(
+                status="failed",
+                simulation=not self.settings.live_trading_enabled,
+                error_message="invalid_limit_quantity",
+                raw_response={"error": "invalid_limit_quantity", "ticker": ticker},
+            )
+        amount_usd = round(float(quantity) * float(limit_price), 2)
+        if not self.settings.live_trading_enabled:
+            return enrich_broker_order_result(
+                BrokerOrderResult(
+                    status="simulated",
+                    order_id=f"sim-{uuid.uuid4().hex[:12]}",
+                    simulation=True,
+                    quantity=quantity,
+                    raw_response={
+                        "side": side,
+                        "ticker": ticker,
+                        "amount_usd": amount_usd,
+                        "quantity": quantity,
+                        "limit_price": limit_price,
+                        "order_type": mode,
+                    },
+                ),
+                order_execution_mode=mode,
+            )
+        if rh is None:
+            return BrokerOrderResult(
+                status="failed",
+                simulation=False,
+                raw_response={"error": "robin_stocks_unavailable"},
+            )
+        login_error = await asyncio.to_thread(self._ensure_live_session)
+        if login_error:
+            return BrokerOrderResult(
+                status="failed", simulation=False, raw_response={"error": login_error}
+            )
+        market_hours, extended = self._session_order_flags()
+        try:
+            response = await asyncio.to_thread(
+                self._order_limit,
+                symbol=ticker.upper(),
+                quantity=float(quantity),
+                side=side,
+                limit_price=float(limit_price),
+                market_hours=market_hours,
+                extended=extended,
+            )
+        except Exception as exc:
+            self.logger.exception(
+                "broker_order_failed",
+                extra={"error": str(exc), "ticker": ticker, "side": side},
+            )
+            return enrich_broker_order_result(
+                BrokerOrderResult(
+                    status="failed",
+                    simulation=False,
+                    raw_response={
+                        "error": str(exc),
+                        "ticker": ticker,
+                        "side": side,
+                        "order_type": mode,
+                        "quantity": quantity,
+                        "limit_price": limit_price,
+                    },
+                ),
+                order_execution_mode=mode,
+            )
+        order_id = response.get("id") if isinstance(response, dict) else None
+        return enrich_broker_order_result(
+            BrokerOrderResult(
+                status="submitted",
+                order_id=order_id,
+                simulation=False,
+                quantity=quantity,
+                account_number=self._account_number,
+                raw_response={
+                    "order_type": mode,
+                    "side": side,
+                    "ticker": ticker,
+                    "amount_usd": amount_usd,
+                    "quantity": quantity,
+                    "limit_price": limit_price,
+                    "broker_response": response if isinstance(response, dict) else {"raw": str(response)},
+                },
+            ),
+            order_execution_mode=mode,
+        )
 
     async def verify_login(self) -> dict:
         """Log in to Robinhood and fetch account profile (no order). Works outside market hours."""

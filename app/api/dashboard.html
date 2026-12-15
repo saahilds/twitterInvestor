@@ -1317,14 +1317,15 @@
       return `<span class="badge">${esc(status)}</span>`;
     }
 
-    function signalBadge(action, ticker, rejection) {
-      if (!action) return "";
-      const cls = action === "BUY" ? "buy"
-        : action === "SELL" ? "sell"
-        : action === "STOP_LOSS" || action === "STOPPED_OUT" ? "watch"
-        : action === "WATCH" ? "watch"
+    function signalBadge(action, ticker, rejection, displayAction) {
+      if (!action && !displayAction) return "";
+      const shown = displayAction || action;
+      const cls = shown === "BUY" || shown === "COVER" ? "buy"
+        : shown === "SELL" || shown === "SHORT" ? "sell"
+        : shown === "STOP_LOSS" || shown === "STOPPED_OUT" ? "watch"
+        : shown === "WATCH" ? "watch"
         : "ignore";
-      const label = ticker ? `${action} ${ticker}` : action;
+      const label = ticker ? `${shown} ${ticker}` : shown;
       let html = `<span class="badge ${cls}">${esc(label)}</span>`;
       if (rejection) html += `<span class="badge ignore" title="${esc(rejection)}">rejected</span>`;
       return html;
@@ -1837,7 +1838,8 @@
         let legsHtml = "";
         if (legs.length) {
           legsHtml = legs.map((leg) => {
-            const sig = signalBadge(leg.action, leg.ticker, leg.rejection_reason);
+            const shown = leg.open_short ? "SHORT" : leg.cover_short ? "COVER" : leg.action;
+            const sig = signalBadge(leg.action, leg.ticker, leg.rejection_reason, shown);
             const conviction = convictionBadge(leg.buy_conviction);
             const traded = leg.traded
               ? `<span class="badge filled" title="${esc(leg.trade_status || "")}">traded ${leg.trade_amount_usd != null ? fmtUsd(leg.trade_amount_usd) : ""}</span>`
@@ -1860,7 +1862,8 @@
             return `<div class="meta leg-row">${sig}${conviction}${origin}${traded}${feedbackHtml}</div>`;
           }).join("");
         } else {
-          const sig = signalBadge(t.signal_action, t.signal_ticker, t.signal_rejection_reason);
+          const shown = t.signal_open_short ? "SHORT" : t.signal_cover_short ? "COVER" : t.signal_action;
+          const sig = signalBadge(t.signal_action, t.signal_ticker, t.signal_rejection_reason, shown);
           legsHtml = `<div class="meta">${sig}${convictionBadge(t.buy_conviction)}</div>`;
         }
         const addLeg = `<form class="add-leg-row" data-tweet-id="${esc(t.tweet_id)}">

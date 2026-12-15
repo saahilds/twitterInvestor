@@ -45,6 +45,23 @@ class BrokerHolding:
     unrealized_pnl_pct: float | None
 
 
+def position_quantity(item: dict) -> float | None:
+    """Share count from a Robinhood position.
+
+    Shorts are negative. A positive quantity tagged as a short is flipped.
+    """
+    try:
+        quantity = float(item.get("quantity"))
+    except (TypeError, ValueError):
+        return None
+    if quantity == 0:
+        return None
+    side = str(item.get("type") or item.get("side") or "").lower()
+    if quantity > 0 and "short" in side:
+        return -quantity
+    return quantity
+
+
 def parse_position_row(
     *,
     ticker: str,
@@ -92,10 +109,14 @@ def fetch_robinhood_holdings(account_number: str | None = None) -> tuple[list[Br
         if account_number and str(item.get("account_number", "")) != str(account_number):
             continue
 
-        quantity = parse_cash_amount(item.get("quantity"))
+        quantity = position_quantity(item)
         average_cost = parse_cash_amount(item.get("average_buy_price"))
-        if quantity is None or quantity <= 0 or average_cost is None:
+        if quantity is None:
             continue
+        if average_cost is None:
+            if quantity > 0:
+                continue
+            average_cost = 0.0
 
         instrument_url = item.get("instrument")
         if not isinstance(instrument_url, str):

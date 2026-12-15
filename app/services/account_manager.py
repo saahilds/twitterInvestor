@@ -182,12 +182,16 @@ class AccountManager:
         # CK sleeve notional for % sizing — never full RH equity.
         portfolio_value_usd = self.settings.resolved_ck_portfolio_usd
         holding: BrokerHolding | None = None
-        if isinstance(self.broker, RobinhoodBroker) and signal.action == SignalAction.BUY:
+        open_short_market_value_usd = 0.0
+        short_book_known = True
+        needs_cash = signal.action == SignalAction.BUY or signal.open_short
+        if isinstance(self.broker, RobinhoodBroker) and needs_cash:
             cash_available_usd = await asyncio.to_thread(self.broker.get_cash_available_usd)
-        if signal.action == SignalAction.SELL and signal.ticker and callable(
-            getattr(self.broker, "get_holding", None)
-        ):
+        needs_holding = signal.action == SignalAction.SELL or signal.open_short or signal.cover_short
+        if signal.ticker and needs_holding and callable(getattr(self.broker, "get_holding", None)):
             holding = await self._fetch_holding(signal.ticker)
+        if signal.open_short:
+            open_short_market_value_usd, short_book_known = await self._short_book_market_value()
 
         if signal.swing_exit and signal.action == SignalAction.SELL and signal.ticker:
             with self.session_factory() as db:
@@ -221,6 +225,8 @@ class AccountManager:
                 as_of=risk_as_of,
                 admin_override=admin_override,
                 exclude_parsed_signal_id=reuse_parsed_signal_id,
+                open_short_market_value_usd=open_short_market_value_usd,
+                short_book_known=short_book_known,
             )
             # Queue outside bot-active hours (Mon–Fri 7:00–20:00 ET). Inside that
             # window place with the live RH session (regular / extended).
@@ -282,6 +288,9 @@ class AccountManager:
                 parsed_signal.portfolio_allocation_pct = signal.portfolio_allocation_pct
                 parsed_signal.sell_fraction = signal.sell_fraction
                 parsed_signal.sell_sizing_explicit = signal.sell_sizing_explicit
+                parsed_signal.open_short = bool(signal.open_short)
+                parsed_signal.cover_short = bool(signal.cover_short)
+                parsed_signal.entry_price = signal.entry_price
                 parsed_signal.buy_conviction = (
                     signal.buy_conviction.value if signal.buy_conviction is not None else None
                 )
@@ -336,6 +345,9 @@ class AccountManager:
                     portfolio_allocation_pct=signal.portfolio_allocation_pct,
                     sell_fraction=signal.sell_fraction,
                     sell_sizing_explicit=signal.sell_sizing_explicit,
+                    open_short=bool(signal.open_short),
+                    cover_short=bool(signal.cover_short),
+                    entry_price=signal.entry_price,
                     deferred_status=deferred_status,
                     deferred_expires_at=deferred_expires_at,
                     needs_review=signal.needs_review,
@@ -411,7 +423,7 @@ class AccountManager:
         trade_amount = risk_result.normalized_trade_usd or 0.0
         sell_quantity = risk_result.sell_quantity
 
-        if signal.action == SignalAction.SELL:
+        if signal.action == SignalAction.SELL and not signal.open_short:
             if signal.swing_exit and holding is not None:
                 from app.risk.portfolio_sizing import resolve_max_sell_notional_usd
                 from app.risk.sell_sizing import resolve_sell_order
@@ -474,6 +486,10 @@ class AccountManager:
                 signal.ticker or "",
                 trade_amount,
                 sell_quantity=sell_quantity,
+                open_short=bool(signal.open_short),
+                cover_short=bool(signal.cover_short),
+                limit_price=signal.entry_price
+                or (holding.last_price if signal.cover_short and holding is not None else None),
             )
 
         with self.session_factory() as db:
@@ -1110,6 +1126,9 @@ class AccountManager:
                 target_portfolio_pct=row.target_portfolio_pct,
                 sell_sizing_explicit=bool(row.sell_sizing_explicit),
                 buy_conviction=buy_conviction,
+                open_short=bool(getattr(row, "open_short", False)),
+                cover_short=bool(getattr(row, "cover_short", False)),
+                entry_price=getattr(row, "entry_price", None),
                 needs_review=bool(row.needs_review),
                 review_reason=row.review_reason,
             )
@@ -1240,6 +1259,24 @@ class AccountManager:
             allowed=True,
         )
 
+    async def _short_book_market_value(self) -> tuple[float, bool]:
+        """Return (absolute market value of open shorts, whether the book was readable)."""
+        getter = getattr(self.broker, "get_holdings", None)
+        if not callable(getter):
+            return 0.0, not self.settings.live_trading_enabled
+        holdings, error = await asyncio.to_thread(getter)
+        if error:
+            return 0.0, False
+        total = 0.0
+        for row in holdings:
+            if row.quantity >= 0:
+                continue
+            market_value = row.market_value
+            if market_value is None and row.last_price is not None:
+                market_value = row.quantity * row.last_price
+            total += abs(market_value or 0.0)
+        return total, True
+
     async def _execute_order(
         self,
         action: SignalAction,
@@ -1247,7 +1284,24 @@ class AccountManager:
         amount_usd: float,
         *,
         sell_quantity: float | None = None,
+        open_short: bool = False,
+        cover_short: bool = False,
+        limit_price: float | None = None,
     ) -> BrokerOrderResult:
+        if cover_short:
+            buyer = getattr(self.broker, "buy_quantity", None)
+            if (
+                callable(buyer)
+                and sell_quantity is not None
+                and sell_quantity > 0
+                and limit_price
+            ):
+                return await buyer(ticker, sell_quantity, limit_price)
+            return BrokerOrderResult(
+                status="failed",
+                simulation=not self.settings.live_trading_enabled,
+                raw_response={"error": "missing_cover_order", "ticker": ticker},
+            )
         if action == SignalAction.BUY:
             if self.settings.order_execution_mode == "limit_at_ask":
                 return await self.broker.buy_limit_at_ask(ticker=ticker, amount_usd=amount_usd)
@@ -1259,6 +1313,10 @@ class AccountManager:
                     simulation=not self.settings.live_trading_enabled,
                     raw_response={"error": "missing_sell_quantity", "ticker": ticker},
                 )
+            if open_short and limit_price:
+                seller = getattr(self.broker, "sell_limit", None)
+                if callable(seller):
+                    return await seller(ticker, sell_quantity, limit_price)
             return await self.broker.sell_market(
                 ticker=ticker,
                 quantity=sell_quantity,

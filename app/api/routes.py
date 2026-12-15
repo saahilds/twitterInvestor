@@ -170,6 +170,8 @@ def create_router(
                     label_action=(label_map or {}).get(label_key),
                     source=getattr(signal, "source", None) or "parser",
                     rationale=getattr(signal, "rationale", None),
+                    open_short=bool(getattr(signal, "open_short", False)),
+                    cover_short=bool(getattr(signal, "cover_short", False)),
                 )
             )
         if latest is not None:
@@ -190,6 +192,8 @@ def create_router(
                     "signal_confidence": latest.confidence,
                     "signal_rejection_reason": latest.rejection_reason,
                     "buy_conviction": buy_conviction,
+                    "signal_open_short": bool(getattr(latest, "open_short", False)),
+                    "signal_cover_short": bool(getattr(latest, "cover_short", False)),
                     "traded": traded,
                     "trade_status": trade_status,
                     "trade_amount_usd": trade_amount,

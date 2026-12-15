@@ -17,6 +17,7 @@ from app.parsing.sell_fraction import (
     infer_target_portfolio_pct,
 )
 from app.parsing.sell_intent import is_affirmative_sell_intent, is_past_sell_context_only
+from app.parsing.short_intent import extract_limit_price, is_short_cover, is_short_open
 from app.parsing.signal_parser import RuleBasedSignalParser
 from app.parsing.signal_segments import SignalSegment, bare_equity_tickers, segment_trade_units
 from app.parsing.stop_loss_intent import (
@@ -28,7 +29,7 @@ from app.parsing.stop_loss_intent import (
 )
 from app.parsing.text_normalize import extract_action_snippet
 from app.parsing.trade_header import TradeHeaderKind, classify_trade_header, has_trade_header
-from app.parsing.x_chrome import strip_x_page_chrome
+from app.parsing.x_chrome import strip_embedded_quote, strip_x_page_chrome
 
 
 class HybridSignalParser:
@@ -64,7 +65,7 @@ class HybridSignalParser:
         *,
         extra_known_tickers: Iterable[str] | None = None,
     ) -> list[TradeSignal]:
-        raw_text = strip_x_page_chrome(text.strip())
+        raw_text = strip_x_page_chrome(strip_embedded_quote(text.strip()))
         header_kind = classify_trade_header(raw_text)
         if header_kind == TradeHeaderKind.OPTIONS:
             return [
@@ -252,6 +253,13 @@ class HybridSignalParser:
         )
         if stop_signal is not None:
             return stop_signal
+        short_signal = self._maybe_short_signal(
+            segment,
+            source_tweet_id,
+            full_tweet=full_tweet,
+        )
+        if short_signal is not None:
+            return short_signal
         if is_options_contract_language(local):
             return self._rules._ignore_signal(
                 local,
@@ -480,6 +488,66 @@ class HybridSignalParser:
             needs_review=needs_review,
             review_reason="trade_header_low_conf" if needs_review else None,
             sizing_text=local,
+        )
+
+    def _short_context(self, segment: SignalSegment, full_tweet: str | None) -> str:
+        """Local text plus a short lookbehind so a shared 'Shorted' still applies.
+
+        The lookbehind stays near this cashtag, so a quoted alert later in the
+        post does not turn earlier commentary tickers into shorts.
+        """
+        local = segment.local_text
+        if not full_tweet:
+            return local
+        start = max(0, segment.start - 160)
+        window = full_tweet[start : segment.end]
+        if local and local not in window:
+            return f"{window}\n{local}"
+        return window or local
+
+    def _maybe_short_signal(
+        self,
+        segment: SignalSegment,
+        source_tweet_id: str,
+        *,
+        full_tweet: str | None,
+    ) -> TradeSignal | None:
+        if not segment.ticker:
+            return None
+        context = self._short_context(segment, full_tweet)
+        local = segment.local_text
+        cover = is_short_cover(local) or is_short_cover(context)
+        opening = is_short_open(local) or is_short_open(context)
+        if not cover and not opening:
+            return None
+        price = extract_limit_price(local) or extract_limit_price(context)
+        allocation = infer_portfolio_allocation_pct(local)
+        if allocation is None:
+            allocation = infer_portfolio_allocation_pct(context, allow_from_to=False)
+        if cover:
+            return TradeSignal(
+                source_tweet_id=source_tweet_id,
+                ticker=segment.ticker,
+                action=SignalAction.BUY,
+                confidence=0.95,
+                strength="strong",
+                score=8,
+                raw_text=local or context,
+                portfolio_allocation_pct=allocation,
+                entry_price=price,
+                cover_short=True,
+            )
+        return TradeSignal(
+            source_tweet_id=source_tweet_id,
+            ticker=segment.ticker,
+            action=SignalAction.SELL,
+            confidence=0.95,
+            strength="strong",
+            score=8,
+            raw_text=local or context,
+            portfolio_allocation_pct=allocation,
+            entry_price=price,
+            open_short=True,
         )
 
     def _maybe_stop_signal(

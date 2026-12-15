@@ -33,6 +33,26 @@ def _is_chrome_tail(line: str) -> bool:
     return bool(_RELATIVE_TIME.match(item) or _MONTH_DAY.match(item) or _NUMERIC_DATE.match(item))
 
 
+def strip_embedded_quote(text: str) -> str:
+    """Drop a quoted tweet the scraper appends after the author's own text.
+
+    A quoted post shows up as a later ``@handle`` line. Reposts stay intact.
+    """
+    if not text:
+        return text
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        if index < 2 or not _HANDLE.match(line.strip()):
+            continue
+        before = "\n".join(lines[:index])
+        if "reposted" in before.lower():
+            continue
+        body = before.strip()
+        if body:
+            return body
+    return text
+
+
 def strip_x_page_chrome(text: str, *, account: str | None = None) -> str:
     """Remove a leading ``Name / @handle / time / Subscribers`` block.
 

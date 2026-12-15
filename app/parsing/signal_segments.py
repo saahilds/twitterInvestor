@@ -21,6 +21,7 @@ _ACTION_BOUNDARY = re.compile(
     r"trimming|trimmed|trim\b|"
     r"cutting|cut\b|"
     r"selling|sold|sell\b|"
+    r"shorted|shorting|"
     r"exited|exiting|exit\b|"
     r"closing|closed|close\b|"
     r"entered|entering|opened|opening|"

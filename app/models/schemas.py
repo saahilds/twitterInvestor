@@ -46,6 +46,12 @@ class TradeSignal(BaseModel):
     candidate_confidence: float | None = None
     # Swing Trade Exit: sell only this bot's swing shares, not the whole account.
     swing_exit: bool = False
+    # Sell-to-open. Sized as a percent of the sleeve, capped by cash.
+    open_short: bool = False
+    # Buy-to-close. Quantity cannot exceed the open short.
+    cover_short: bool = False
+    # Stated "at $X" price for a short or a cover.
+    entry_price: float | None = None
 
 
 class RiskCheckResult(BaseModel):
@@ -194,6 +200,8 @@ class DashboardSignalLegRead(BaseModel):
     label_action: str | None = None
     source: str | None = None
     rationale: str | None = None
+    open_short: bool = False
+    cover_short: bool = False
 
 
 class DashboardTweetRead(TweetRead):
@@ -206,6 +214,8 @@ class DashboardTweetRead(TweetRead):
     trade_status: str | None = None
     trade_amount_usd: float | None = None
     feedback_correct_action: str | None = None
+    signal_open_short: bool = False
+    signal_cover_short: bool = False
     uncertain: bool = False
     signals: list[DashboardSignalLegRead] = Field(default_factory=list)
 
