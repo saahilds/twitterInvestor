@@ -19,6 +19,7 @@ from app.parsing.sell_fraction import (
 from app.parsing.sell_intent import is_affirmative_sell_intent, is_past_sell_context_only
 from app.parsing.short_intent import (
     extract_limit_price_for_ticker,
+    is_levered_short_of_ticker,
     is_short_cover_for_ticker,
     is_short_open_for_ticker,
 )
@@ -522,6 +523,14 @@ class HybridSignalParser:
             return None
         local = segment.local_text
         context = self._short_context(segment, full_tweet)
+        # Segment cuts often drop the leading "2x" from "(2x short $AMD)", so
+        # check the full tweet before treating the underlying as a short sale.
+        if full_tweet and is_levered_short_of_ticker(full_tweet, segment.ticker):
+            return None
+        if is_levered_short_of_ticker(context, segment.ticker) or is_levered_short_of_ticker(
+            local, segment.ticker
+        ):
+            return None
         cover = is_short_cover_for_ticker(local, segment.ticker) or is_short_cover_for_ticker(
             context, segment.ticker
         )

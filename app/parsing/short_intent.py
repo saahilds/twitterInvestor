@@ -6,9 +6,13 @@ import re
 # "2x short $IONZ" is a buy of an inverse ETF, not a short sale.
 _SHORT_VERB = re.compile(r"\b(?:shorted|shorting)\b", re.IGNORECASE)
 _SHORT_TICKER = re.compile(r"\bshort\s+(?:the\s+)?\$[A-Za-z]", re.IGNORECASE)
+# Allow newlines inside "(2x short\n$AMD)" parentheticals from the scraper.
 _LEVERED_SHORT = re.compile(
     r"\b\d+x\s+short\s+(?:the\s+)?\$[A-Za-z]",
-    re.IGNORECASE,
+    re.IGNORECASE | re.DOTALL,
+)
+_LEVERED_SHORT_TICKER = (
+    r"\b\d+x\s+short\s+(?:the\s+)?\${tag}\b"
 )
 # "covered the short" / "covering my $CRWD short". Not a past recap by itself.
 _COVER = re.compile(
@@ -37,6 +41,21 @@ def is_short_open(text: str) -> bool:
     return _SHORT_TICKER.search(text) is not None
 
 
+def is_levered_short_of_ticker(text: str, ticker: str) -> bool:
+    """True for inverse-ETF language naming this underlying (``2x short $AMD``)."""
+    if not text or not ticker:
+        return False
+    tag = _ticker_cashtag(ticker)
+    return (
+        re.search(
+            _LEVERED_SHORT_TICKER.format(tag=tag),
+            text,
+            re.IGNORECASE | re.DOTALL,
+        )
+        is not None
+    )
+
+
 def is_short_open_for_ticker(text: str, ticker: str) -> bool:
     """True when this ticker is the one being shorted in ``text``.
 
@@ -45,18 +64,18 @@ def is_short_open_for_ticker(text: str, ticker: str) -> bool:
     """
     if not text or not ticker:
         return False
-    if _LEVERED_SHORT.search(text):
-        # Levered inverse-ETF phrasing is never a short sale of this ticker.
-        pass
+    # Parenthetical / hedge language: "(2x short $AMD)" is a buy of an inverse
+    # ETF, never a short sale of AMD. Newlines between "short" and "$AMD" are
+    # common in the scraped timeline.
+    if is_levered_short_of_ticker(text, ticker):
+        return False
     tag = _ticker_cashtag(ticker)
     # "Shorted $CRWD with 1% port" / "shorting the $PANW"
     tied = re.compile(
         rf"\b(?:shorted|shorting|short)\s+(?:the\s+)?\${tag}\b",
-        re.IGNORECASE,
+        re.IGNORECASE | re.DOTALL,
     )
     if tied.search(text):
-        if re.search(rf"\b\d+x\s+short\s+(?:the\s+)?\${tag}\b", text, re.IGNORECASE):
-            return False
         return True
     # Shared verb covering several cashtags: "Shorted $PANW and $CRWD".
     # Only cashtags and light separators may sit between the verb and this ticker,

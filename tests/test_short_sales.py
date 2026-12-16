@@ -116,6 +116,24 @@ def test_short_run_and_inverse_etf_are_not_short_sales() -> None:
     assert parser.parse(SHORT_RUN, source_tweet_id="run")[0].action == SignalAction.IGNORE
 
 
+def test_parenthetical_2x_short_underlying_is_not_a_short_sale() -> None:
+    """Scraped inverse-ETF alerts put a newline between 'short' and the cashtag."""
+    text = (
+        "🚨Trade🚨\n\nHey guys,\n\nAdded 2% of the portfolio in \n$DAMD\n (2x short \n$AMD\n) "
+        "at $9.42\nAdded 2% of the portfolio in \n$NVD\n (2x short \n$NVDA\n) at $7.30"
+    )
+    assert not is_short_open_for_ticker(text, "AMD")
+    assert not is_short_open_for_ticker(text, "NVDA")
+    parser = HybridSignalParser(known_tickers=["DAMD", "AMD", "NVD", "NVDA"])
+    found = _by_ticker(parser.parse(text, source_tweet_id="damd-1"))
+    assert found["DAMD"].action == SignalAction.BUY
+    assert not found["DAMD"].open_short
+    assert found["NVD"].action == SignalAction.BUY
+    assert not found["NVD"].open_short
+    assert not found["AMD"].open_short
+    assert not found["NVDA"].open_short
+
+
 def test_cover_buys_to_close() -> None:
     parser = HybridSignalParser(known_tickers=["CRWD"])
     signal = parser.parse(COVER, source_tweet_id="cover-1")[0]
