@@ -75,7 +75,8 @@ class Settings(BaseSettings):
     # CKCapital sleeve notional used for % buy/sell sizing (not full RH equity).
     ck_portfolio_usd: float | None = None
     # Selective-follow gates (skip upsizes / inverse ETFs / weak sizes; short round-up).
-    selective_follow_enabled: bool = True
+    # Default off — flip true on this machine after reviewing reject reasons.
+    selective_follow_enabled: bool = False
     selective_follow_min_buy_alloc_pct: float = 2.0
     selective_follow_max_buy_entry_price: float = 150.0
     selective_follow_min_buy_entry_price: float = 20.0

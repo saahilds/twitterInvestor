@@ -3,12 +3,14 @@ from __future__ import annotations
 
 from app.models.db_models import SignalAction
 from app.models.schemas import TradeSignal
+from app.parsing.hybrid_signal_parser import HybridSignalParser
 from app.risk.risk_manager import RiskManager
 from app.risk.selective_follow import (
     SelectiveFollowConfig,
     evaluate_buy,
     evaluate_short_open,
     evaluate_signal,
+    is_upsize_for_ticker,
     is_upsize_text,
 )
 from app.testing.risk_config import make_risk_config
@@ -24,6 +26,34 @@ def test_is_upsize_text() -> None:
     assert not is_upsize_text("Trimmed from 10% to 8%")
 
 
+def test_upsize_is_ticker_local() -> None:
+    multi = (
+        "Trade\nUpsized $CRDO from 8% to 10% at $120.\n"
+        "Also added 3% in $PENG at $40."
+    )
+    assert is_upsize_for_ticker(multi, "CRDO")
+    assert not is_upsize_for_ticker(multi, "PENG")
+
+    peng = evaluate_buy(
+        ticker="PENG",
+        raw_text=multi,
+        alloc_pct=3.0,
+        entry_price=40.0,
+        config=CFG,
+    )
+    assert peng.allowed
+
+    crdo = evaluate_buy(
+        ticker="CRDO",
+        raw_text=multi,
+        alloc_pct=2.0,
+        entry_price=120.0,
+        config=CFG,
+    )
+    assert not crdo.allowed
+    assert crdo.reason == "selective_skip_upsize"
+
+
 def test_skip_inverse_etf() -> None:
     decision = evaluate_buy(
         ticker="DAMD",
@@ -36,16 +66,26 @@ def test_skip_inverse_etf() -> None:
     assert decision.reason == "selective_inverse_etf"
 
 
-def test_skip_deny_industry_nbis() -> None:
-    decision = evaluate_buy(
+def test_deny_ticker_not_whole_industry() -> None:
+    nbis = evaluate_buy(
         ticker="NBIS",
         raw_text="Added 3% in $NBIS at $100",
         alloc_pct=3.0,
         entry_price=100.0,
         config=CFG,
     )
-    assert not decision.allowed
-    assert decision.reason and "deny_industry" in decision.reason
+    assert not nbis.allowed
+    assert nbis.reason == "selective_deny_ticker:NBIS"
+
+    # Same industry family as NBIS historically — must still be allowed.
+    googl = evaluate_buy(
+        ticker="GOOGL",
+        raw_text="Added 3% in $GOOGL at $140",
+        alloc_pct=3.0,
+        entry_price=140.0,
+        config=CFG,
+    )
+    assert googl.allowed
 
 
 def test_skip_upsize() -> None:
@@ -89,6 +129,37 @@ def test_min_alloc_and_price_band() -> None:
     assert ok.allowed
 
 
+def test_missing_entry_price_skips_band_unless_required() -> None:
+    optional = evaluate_buy(
+        ticker="PENG",
+        raw_text="Added 3% in $PENG",
+        alloc_pct=3.0,
+        entry_price=None,
+        config=CFG,
+    )
+    assert optional.allowed
+
+    required = evaluate_buy(
+        ticker="PENG",
+        raw_text="Added 3% in $PENG",
+        alloc_pct=3.0,
+        entry_price=None,
+        config=SelectiveFollowConfig(enabled=True, require_buy_entry_price=True),
+    )
+    assert required.reason == "selective_missing_entry_price"
+
+
+def test_parser_sets_buy_entry_price() -> None:
+    parser = HybridSignalParser(known_tickers=["PENG", "CRDO"])
+    signals = parser.parse(
+        "Trade\nHey guys,\nAdded 3% in $PENG at $40.12",
+        source_tweet_id="t-peng",
+    )
+    buys = [s for s in signals if s.action == SignalAction.BUY and s.ticker == "PENG"]
+    assert buys
+    assert buys[0].entry_price == 40.12
+
+
 def test_sells_and_covers_pass() -> None:
     sell = evaluate_signal(
         action="SELL",
@@ -121,6 +192,7 @@ def test_short_round_up_crwd_ok_panw_blocked() -> None:
         config=CFG,
     )
     assert crwd.allowed
+    assert crwd.reason == "selective_short_round_up"
     assert crwd.short_quantity == 1.0
     assert crwd.short_notional_usd == 229.02
 
@@ -164,7 +236,7 @@ def test_risk_manager_applies_selective_follow(db_session) -> None:
     assert result.reason == "selective_inverse_etf"
 
 
-def test_risk_manager_short_round_up(db_session) -> None:
+def test_risk_manager_short_round_up_reason(db_session) -> None:
     config = make_risk_config(
         selective_follow=SelectiveFollowConfig(enabled=True),
         live_trading_enabled=False,
@@ -187,5 +259,6 @@ def test_risk_manager_short_round_up(db_session) -> None:
         portfolio_value_usd=10_000.0,
     )
     assert result.allowed
+    assert result.reason == "selective_short_round_up"
     assert result.sell_quantity == 1.0
     assert result.normalized_trade_usd == 229.02

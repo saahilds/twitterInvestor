@@ -148,6 +148,7 @@ class RiskManager:
         sell_fraction: float | None = None
         sell_quantity: float | None = None
         buy_conviction: BuyConviction | None = None
+        short_size_reason: str | None = None
         if signal.open_short:
             sized = self._size_short_open(
                 signal,
@@ -158,7 +159,7 @@ class RiskManager:
             )
             if isinstance(sized, RiskCheckResult):
                 return sized
-            normalized_trade, sell_quantity = sized
+            normalized_trade, sell_quantity, short_size_reason = sized
             is_new_ticker = holding is None or holding.quantity >= 0
         elif signal.cover_short:
             if self.config.live_trading_enabled and cash_available_usd is None:
@@ -329,7 +330,7 @@ class RiskManager:
                     )
 
         if signal.open_short:
-            reason = "short_open"
+            reason = short_size_reason or "short_open"
         elif signal.cover_short:
             reason = "short_cover"
         elif signal.action == SignalAction.SELL:
@@ -354,7 +355,7 @@ class RiskManager:
         portfolio: float,
         holding: BrokerHolding | None,
         min_notional: float,
-    ) -> RiskCheckResult | tuple[float, float]:
+    ) -> RiskCheckResult | tuple[float, float, str | None]:
         if holding is not None and holding.quantity > 0:
             return RiskCheckResult(allowed=False, reason=f"already_long:{ticker}")
         price = signal.entry_price
@@ -387,9 +388,13 @@ class RiskManager:
                     allowed=False, reason=decision.reason or "selective_short_fractional"
                 )
             if decision.short_quantity is not None and decision.short_notional_usd is not None:
-                return decision.short_notional_usd, decision.short_quantity
+                return (
+                    decision.short_notional_usd,
+                    decision.short_quantity,
+                    decision.reason or "selective_short_round_up",
+                )
 
-        return notional, quantity
+        return notional, quantity, None
 
     def _size_short_cover(
         self,

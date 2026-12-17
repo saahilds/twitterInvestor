@@ -1,7 +1,7 @@
 """Selective-follow gates for CK Trade alerts.
 
 Rules come from the Feb–Dec 2026 closed-book backtest on the merged tweet DB
-(with adverse fill slippage). Enabled via ``RiskConfig.selective_follow_enabled``.
+(with adverse fill slippage). Wired via ``RiskConfig.selective_follow``.
 """
 from __future__ import annotations
 
@@ -28,18 +28,17 @@ INVERSE_ETF_TICKERS = frozenset(
     }
 )
 
-# Industries that lost money on closed round-trips after slip.
-DENY_INDUSTRIES = frozenset(
+# Closed-book losers by ticker (not whole industries — avoids banning GOOG/META
+# just because NBIS shares "Internet Content").
+DENY_TICKERS = frozenset(
     {
-        "ETF",
-        "Electrical Equipment & Parts",
-        "Internet Content & Information",
-        "Scientific & Technical Instruments",
+        "NBIS",
+        "BE",
+        "COHR",
     }
 )
 
-# Static ticker → industry for CK's common names (Yahoo search snapshot).
-# Unknown tickers are not industry-blocked.
+# Optional industry hints for tooling/backtests; not used as a live deny gate.
 TICKER_INDUSTRY: dict[str, str] = {
     "AAOI": "Communication Equipment",
     "ADTN": "Communication Equipment",
@@ -96,10 +95,12 @@ class SelectiveFollowConfig:
     enabled: bool = False
     skip_upsizes: bool = True
     skip_inverse_etfs: bool = True
-    skip_deny_industries: bool = True
+    skip_deny_tickers: bool = True
     min_buy_alloc_pct: float = 2.0
     max_buy_entry_price: float = 150.0
     min_buy_entry_price: float = 20.0
+    # When True, buys missing a stated "at $X" are rejected (price band can't run).
+    require_buy_entry_price: bool = False
     # Short round-up: if alloc buys <1 share, round up only under these caps.
     short_round_up_enabled: bool = True
     short_round_up_min_alloc_pct: float = 1.0
@@ -116,7 +117,12 @@ class SelectiveDecision:
     short_notional_usd: float | None = None
 
 
+def _cashtag(ticker: str) -> str:
+    return re.escape(ticker.upper())
+
+
 def is_upsize_text(text: str | None) -> bool:
+    """Legacy whole-tweet check — prefer ``is_upsize_for_ticker``."""
     if not text:
         return False
     if _UPSIZE.search(text):
@@ -129,12 +135,46 @@ def is_upsize_text(text: str | None) -> bool:
     return end_pct > start_pct > 0
 
 
+def is_upsize_for_ticker(text: str | None, ticker: str) -> bool:
+    """True only when upsize / from→to weight increase is tied to this ticker."""
+    if not text or not ticker:
+        return False
+    tag = _cashtag(ticker)
+
+    # Require upsiz* immediately before this cashtag (not a later leg).
+    if re.search(rf"\bupsiz(?:e|ed|ing)\s+\${tag}\b", text, re.IGNORECASE):
+        return True
+    # "$TICKER … upsized" on the same clause — stop at another cashtag.
+    if re.search(
+        rf"\${tag}\b(?:(?!\$[A-Za-z]).){{0,40}}\bupsiz(?:e|ed|ing)\b",
+        text,
+        re.IGNORECASE | re.DOTALL,
+    ):
+        return True
+
+    for match in _FROM_TO.finditer(text):
+        start_pct = float(match.group(1))
+        end_pct = float(match.group(2))
+        if not (end_pct > start_pct > 0):
+            continue
+        # Only the nearest cashtag before the from→to clause.
+        pre = text[max(0, match.start() - 80) : match.start()]
+        tags = re.findall(r"\$([A-Za-z]{1,5}(?:\.[A-Za-z])?)\b", pre)
+        if tags and tags[-1].upper() == ticker.upper():
+            return True
+    return False
+
+
 def industry_for(ticker: str) -> str | None:
     return TICKER_INDUSTRY.get(ticker.upper())
 
 
 def is_inverse_etf(ticker: str) -> bool:
     return ticker.upper() in INVERSE_ETF_TICKERS
+
+
+def is_deny_ticker(ticker: str) -> bool:
+    return ticker.upper() in DENY_TICKERS
 
 
 def evaluate_buy(
@@ -152,18 +192,19 @@ def evaluate_buy(
     if config.skip_inverse_etfs and is_inverse_etf(sym):
         return SelectiveDecision(allowed=False, reason="selective_inverse_etf")
 
-    if config.skip_deny_industries:
-        industry = industry_for(sym)
-        if industry is not None and industry in DENY_INDUSTRIES:
-            return SelectiveDecision(allowed=False, reason=f"selective_deny_industry:{industry}")
+    if config.skip_deny_tickers and is_deny_ticker(sym):
+        return SelectiveDecision(allowed=False, reason=f"selective_deny_ticker:{sym}")
 
-    if config.skip_upsizes and is_upsize_text(raw_text):
+    if config.skip_upsizes and is_upsize_for_ticker(raw_text, sym):
         return SelectiveDecision(allowed=False, reason="selective_skip_upsize")
 
     if alloc_pct is None or float(alloc_pct) < config.min_buy_alloc_pct:
         return SelectiveDecision(allowed=False, reason="selective_alloc_too_small")
 
-    if entry_price is not None and entry_price > 0:
+    if entry_price is None or entry_price <= 0:
+        if config.require_buy_entry_price:
+            return SelectiveDecision(allowed=False, reason="selective_missing_entry_price")
+    else:
         if entry_price < config.min_buy_entry_price:
             return SelectiveDecision(allowed=False, reason="selective_price_too_low")
         if entry_price > config.max_buy_entry_price:
@@ -183,7 +224,7 @@ def evaluate_short_open(
 ) -> SelectiveDecision:
     """Size or reject an equity short under selective-follow rules.
 
-    Fractional shorts are impossible on RH. If alloc buys &lt; 1 share, round up
+    Fractional shorts are impossible on RH. If alloc buys < 1 share, round up
     to 1 share only when confidence caps pass; otherwise skip.
     """
     if not config.enabled:
@@ -193,10 +234,8 @@ def evaluate_short_open(
     if config.skip_inverse_etfs and is_inverse_etf(sym):
         return SelectiveDecision(allowed=False, reason="selective_inverse_etf")
 
-    if config.skip_deny_industries:
-        industry = industry_for(sym)
-        if industry is not None and industry in DENY_INDUSTRIES:
-            return SelectiveDecision(allowed=False, reason=f"selective_deny_industry:{industry}")
+    if config.skip_deny_tickers and is_deny_ticker(sym):
+        return SelectiveDecision(allowed=False, reason=f"selective_deny_ticker:{sym}")
 
     if entry_price is None or entry_price <= 0:
         return SelectiveDecision(allowed=False, reason="missing_short_price")
@@ -247,10 +286,10 @@ def evaluate_signal(
         return SelectiveDecision(allowed=True)
 
     # Always allow exits / covers / non-buy sells through selective filters.
-    if cover_short or action == "SELL" and not open_short:
+    if cover_short or (action == "SELL" and not open_short):
         return SelectiveDecision(allowed=True)
 
-    if open_short or (action == "SELL" and open_short):
+    if open_short:
         return evaluate_short_open(
             ticker=ticker,
             raw_text=raw_text,

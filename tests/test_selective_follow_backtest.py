@@ -89,6 +89,15 @@ CLOSED_FIXTURES = [
         "pnl_slip": -11.23,
         "expect_allow": False,
     },
+    {
+        "ticker": "GOOGL",
+        "action": "BUY",
+        "alloc": 3.0,
+        "entry": 140.0,
+        "raw": "Trade\nAdded 3% in $GOOGL at $140",
+        "pnl_slip": 0.0,
+        "expect_allow": True,
+    },
 ]
 
 

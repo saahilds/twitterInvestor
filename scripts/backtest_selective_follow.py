@@ -27,8 +27,7 @@ sys.path.insert(0, str(ROOT))
 from app.risk.selective_follow import (  # noqa: E402
     SelectiveFollowConfig,
     evaluate_signal,
-    industry_for,
-    is_inverse_etf,
+    is_upsize_for_ticker,
     is_upsize_text,
 )
 
@@ -209,7 +208,11 @@ def extract_legs(tweet_id: str, posted_at: datetime, text: str) -> list[Leg]:
         if re.search(r"\bshorted\b|\bshorting\b", ctx, re.I):
             continue
         cat = "inverse_etf" if ticker in INVERSE else "long_equity"
-        note = "upsize" if is_upsize_text(text[max(0, m.start() - 40) : m.end() + 40]) else "added"
+        note = (
+            "upsize"
+            if is_upsize_for_ticker(text[max(0, m.start() - 40) : m.end() + 40], ticker)
+            else "added"
+        )
         legs.append(Leg(tweet_id, posted_at, ticker, "BUY", cat, alloc, fill, None, note, text))
 
     for m in re.finditer(
@@ -312,10 +315,9 @@ def leg_allowed(leg: Leg, config: SelectiveFollowConfig) -> tuple[bool, str | No
         )
         return decision.allowed, decision.reason
 
-    # BUY — annotate upsize note into text if needed
     raw = leg.raw_text
-    if leg.note.startswith("upsize") and not is_upsize_text(raw):
-        raw = f"Upsized {raw}"
+    if leg.note.startswith("upsize") and not is_upsize_for_ticker(raw, leg.ticker):
+        raw = f"Upsized ${leg.ticker} {raw}"
     decision = evaluate_signal(
         action="BUY",
         ticker=leg.ticker,
