@@ -551,6 +551,64 @@
         </div>
       </section>
 
+      <section class="section" aria-label="Fill quality">
+        <div class="section-head">
+          <h2>Fill quality</h2>
+          <span class="hint" id="fillQualityMeta">Individual live fills vs CK posted prices</span>
+        </div>
+        <div class="panel">
+          <div class="table-toolbar" id="fillQualityToolbar">
+            <select id="fillRange" aria-label="Fill quality time range">
+              <option value="1d">1 Day</option>
+              <option value="1w">1 Week</option>
+              <option value="1m">1 Month</option>
+              <option value="3m">3 Months</option>
+              <option value="ytd">YTD</option>
+              <option value="all" selected>All</option>
+              <option value="custom">Custom…</option>
+            </select>
+            <input type="search" id="fillTickerFilter" placeholder="Ticker…" aria-label="Fill quality ticker filter" style="max-width:7rem" />
+            <select id="fillActionFilter" aria-label="Fill quality action filter">
+              <option value="all" selected>All actions</option>
+              <option value="buy">Buy</option>
+              <option value="sell">Sell</option>
+            </select>
+            <select id="fillSort" aria-label="Fill quality sort">
+              <option value="newest" selected>Newest</option>
+              <option value="oldest">Oldest</option>
+              <option value="ticker_asc">Ticker A–Z</option>
+              <option value="ticker_desc">Ticker Z–A</option>
+              <option value="amount_desc">Amount</option>
+            </select>
+          </div>
+          <div class="table-toolbar" id="fillCustomRange" style="display:none">
+            <input type="datetime-local" id="fillSince" aria-label="Fill quality range start" />
+            <span class="hint">–</span>
+            <input type="datetime-local" id="fillUntil" aria-label="Fill quality range end" />
+            <button type="button" id="fillCustomApply">Apply</button>
+          </div>
+          <div class="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Action</th>
+                  <th>Ticker</th>
+                  <th>CK fill</th>
+                  <th>Our fill</th>
+                  <th>Gap</th>
+                  <th>Avg cost</th>
+                  <th>Our P&amp;L</th>
+                  <th>CK return</th>
+                </tr>
+              </thead>
+              <tbody id="fillQualityRows"></tbody>
+            </table>
+          </div>
+          <p class="empty" id="fillQualityEmpty" style="display:none">No filled Individual trades match this filter.</p>
+        </div>
+      </section>
+
       <section class="section" aria-label="Daily digest">
         <div class="panel">
           <div class="section-head">
@@ -789,9 +847,16 @@
     let tradeStatusFilter = "all";
     let tradeModeFilter = "all";
     let tradeSort = "newest";
+    let fillRangePreset = "all";
+    let fillCustomSince = null;
+    let fillCustomUntil = null;
+    let fillTickerFilter = "";
+    let fillActionFilter = "all";
+    let fillSort = "newest";
     let activeManager = null;
     let tweetTickerDebounce = null;
     let tradeTickerDebounce = null;
+    let fillTickerDebounce = null;
 
     const MANAGER_LABELS = {
       individual: "Individual",
@@ -901,6 +966,16 @@
 
     const fmt = (n, d = 2) => (n == null ? "n/a" : Number(n).toFixed(d));
     const fmtUsd = (n) => (n == null ? "n/a" : `$${fmt(n)}`);
+    const fmtPx = (n) => {
+      if (n == null) return "—";
+      const digits = Math.abs(Number(n)) < 10 ? 4 : 2;
+      return `$${Number(n).toFixed(digits)}`;
+    };
+    const fmtGap = (gap, gapPct) => {
+      if (gap == null) return "—";
+      const pct = gapPct == null ? "" : ` (${gap >= 0 ? "+" : ""}${Number(gapPct).toFixed(2)}%)`;
+      return `${fmtSigned(gap)}${pct}`;
+    };
     const fmtSigned = (n, suffix = "") => {
       if (n == null) return "n/a";
       const cls = n >= 0 ? "pos" : "neg";
@@ -1147,6 +1222,33 @@
     };
     const reloadTweets = () => loadTweets().catch((err) => showFeedError(`Tweet fetch failed: ${err.message}`));
     const reloadTrades = () => loadTrades().catch((err) => showFeedError(`Trade fetch failed: ${err.message}`));
+    const reloadFillQuality = () => loadFillQuality().catch((err) => showFeedError(`Fill quality fetch failed: ${err.message}`));
+    const updateFillCustomPanel = () => {
+      const customPanel = document.getElementById("fillCustomRange");
+      const isCustom = fillRangePreset === "custom";
+      customPanel.style.display = isCustom ? "flex" : "none";
+      if (!isCustom) return;
+      if (!fillCustomSince || !fillCustomUntil) {
+        const defaults = defaultCustomTweetRange();
+        fillCustomSince = defaults.since;
+        fillCustomUntil = defaults.until;
+      }
+      document.getElementById("fillSince").value = isoToLocalDatetime(fillCustomSince);
+      document.getElementById("fillUntil").value = isoToLocalDatetime(fillCustomUntil);
+    };
+    const buildFillQualityUrl = () => {
+      const params = new URLSearchParams();
+      params.set("action", fillActionFilter);
+      params.set("sort", fillSort);
+      if (fillTickerFilter.trim()) params.set("ticker", fillTickerFilter.trim());
+      if (fillRangePreset === "custom") {
+        params.set("since", fillCustomSince || "");
+        params.set("until", fillCustomUntil || "");
+      } else {
+        params.set("range", fillRangePreset);
+      }
+      return `/dashboard/fill-quality?${params.toString()}`;
+    };
     const tweetTimeTitle = (t) => {
       const posted = fmtTime(t.posted_at);
       if (!t.fetched_at || t.fetched_at === t.posted_at) return posted;
@@ -1635,6 +1737,49 @@
       return trades;
     }
 
+    async function loadFillQuality() {
+      const res = await fetch(buildFillQualityUrl());
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const rows = await res.json();
+      renderFillQuality(rows);
+      return rows;
+    }
+
+    function renderFillQuality(rows) {
+      const body = document.getElementById("fillQualityRows");
+      const empty = document.getElementById("fillQualityEmpty");
+      const meta = document.getElementById("fillQualityMeta");
+      body.innerHTML = "";
+      empty.style.display = rows.length ? "none" : "block";
+      meta.textContent = rows.length
+        ? `${rows.length} Individual fill${rows.length === 1 ? "" : "s"} · CK posted price vs our fill`
+        : "Individual live fills vs CK posted prices";
+      for (const row of rows) {
+        const tr = document.createElement("tr");
+        const action = row.action === "BUY"
+          ? '<span class="badge buy">buy</span>'
+          : '<span class="badge sell">sell</span>';
+        const ourPnl = row.action === "SELL"
+          ? `${row.our_realized_pnl != null ? fmtSigned(row.our_realized_pnl) : "—"} ${row.our_realized_pnl_pct != null ? fmtSigned(row.our_realized_pnl_pct, "%") : ""}`
+          : "—";
+        const ckRet = row.action === "SELL" && row.ck_return_pct != null
+          ? fmtSigned(row.ck_return_pct, "%")
+          : "—";
+        tr.innerHTML = `
+          <td title="${esc(fmtTime(row.created_at))}">${esc(fmtRelative(row.created_at))}</td>
+          <td>${action}</td>
+          <td class="ticker-cell"><strong>${esc(row.ticker)}</strong></td>
+          <td>${fmtPx(row.ck_fill_price)}</td>
+          <td>${fmtPx(row.our_fill_price)}</td>
+          <td>${fmtGap(row.fill_gap, row.fill_gap_pct)}</td>
+          <td>${row.action === "SELL" ? fmtPx(row.avg_cost) : "—"}</td>
+          <td>${ourPnl}</td>
+          <td>${ckRet}</td>`;
+        if (row.tweet_text) tr.title = row.tweet_text;
+        body.appendChild(tr);
+      }
+    }
+
     async function loadActivity() {
       const liveOnly = document.getElementById("liveOnly").checked;
       const res = await fetch(
@@ -1647,7 +1792,7 @@
       applyRefreshIntervals(data.health);
       syncActiveManagerFromData(data);
       renderActivity(dashboardState);
-      await Promise.all([loadTweets(), loadTrades(), loadReviewQueue(), loadAdminActions()]);
+      await Promise.all([loadTweets(), loadTrades(), loadFillQuality(), loadReviewQueue(), loadAdminActions()]);
       activityCountdown = Math.round(ACTIVITY_MS / 1000);
       return data;
     }
@@ -1859,7 +2004,10 @@
                 <button type="button" data-action="IGNORE">Wrong: IGNORE</button>
               </span>`;
             }
-            return `<div class="meta leg-row">${sig}${conviction}${origin}${traded}${feedbackHtml}</div>`;
+            const fills = (leg.ck_fill_price != null || leg.our_fill_price != null)
+              ? `<span class="hint">CK ${fmtPx(leg.ck_fill_price)} · ours ${fmtPx(leg.our_fill_price)}</span>`
+              : "";
+            return `<div class="meta leg-row">${sig}${conviction}${origin}${traded}${fills}${feedbackHtml}</div>`;
           }).join("");
         } else {
           const shown = t.signal_open_short ? "SHORT" : t.signal_cover_short ? "COVER" : t.signal_action;
@@ -1939,9 +2087,11 @@
         const action = tr.action === "BUY"
           ? '<span class="badge buy">buy</span>'
           : '<span class="badge sell">sell</span>';
-        const price = tr.fill_price != null
-          ? `fill $${fmt(tr.fill_price)}`
-          : (tr.limit_price != null ? `limit $${fmt(tr.limit_price)}` : "");
+        const ourFill = tr.fill_price != null
+          ? `fill ${fmtPx(tr.fill_price)}`
+          : (tr.limit_price != null ? `limit ${fmtPx(tr.limit_price)}` : "");
+        const ckFill = tr.ck_fill_price != null ? `CK ${fmtPx(tr.ck_fill_price)}` : "CK —";
+        const price = [ckFill, ourFill].filter(Boolean).join(" · ");
         li.innerHTML = `
           <div class="meta">
             ${sim}${origin}${action}<strong>${esc(tr.ticker)}</strong>
@@ -2268,6 +2418,39 @@
       tradeCustomUntil = untilIso;
       saveTradeFilterState();
       reloadTrades();
+    });
+    document.getElementById("fillRange").addEventListener("change", (e) => {
+      fillRangePreset = e.target.value;
+      updateFillCustomPanel();
+      if (fillRangePreset !== "custom") reloadFillQuality();
+    });
+    document.getElementById("fillActionFilter").addEventListener("change", (e) => {
+      fillActionFilter = e.target.value;
+      reloadFillQuality();
+    });
+    document.getElementById("fillSort").addEventListener("change", (e) => {
+      fillSort = e.target.value;
+      reloadFillQuality();
+    });
+    document.getElementById("fillTickerFilter").addEventListener("input", (e) => {
+      fillTickerFilter = e.target.value;
+      clearTimeout(fillTickerDebounce);
+      fillTickerDebounce = setTimeout(reloadFillQuality, 250);
+    });
+    document.getElementById("fillCustomApply").addEventListener("click", () => {
+      const sinceIso = localDatetimeToIso(document.getElementById("fillSince").value);
+      const untilIso = localDatetimeToIso(document.getElementById("fillUntil").value);
+      if (!sinceIso || !untilIso) {
+        alert("Enter both start and end date/time.");
+        return;
+      }
+      if (new Date(sinceIso) >= new Date(untilIso)) {
+        alert("Start must be before end.");
+        return;
+      }
+      fillCustomSince = sinceIso;
+      fillCustomUntil = untilIso;
+      reloadFillQuality();
     });
     document.getElementById("managerSelect").addEventListener("change", (e) => {
       activeManager = e.target.value;

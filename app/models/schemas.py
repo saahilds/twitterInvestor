@@ -133,6 +133,9 @@ class TradeRead(BaseModel):
     rationale: str | None = None
     created_at: datetime
     updated_at: datetime
+    ck_fill_price: float | None = None
+    fill_gap: float | None = None
+    fill_gap_pct: float | None = None
 
 
 class HealthResponse(BaseModel):
@@ -202,6 +205,8 @@ class DashboardSignalLegRead(BaseModel):
     rationale: str | None = None
     open_short: bool = False
     cover_short: bool = False
+    ck_fill_price: float | None = None
+    our_fill_price: float | None = None
 
 
 class DashboardTweetRead(TweetRead):
@@ -218,6 +223,26 @@ class DashboardTweetRead(TweetRead):
     signal_cover_short: bool = False
     uncertain: bool = False
     signals: list[DashboardSignalLegRead] = Field(default_factory=list)
+
+
+class FillQualityRead(BaseModel):
+    trade_id: int
+    created_at: datetime
+    ticker: str
+    action: str
+    quantity: float | None = None
+    amount_usd: float
+    our_fill_price: float | None = None
+    ck_fill_price: float | None = None
+    fill_gap: float | None = None
+    fill_gap_pct: float | None = None
+    avg_cost: float | None = None
+    our_realized_pnl: float | None = None
+    our_realized_pnl_pct: float | None = None
+    ck_entry_price: float | None = None
+    ck_return_pct: float | None = None
+    source_tweet_id: str | None = None
+    tweet_text: str | None = None
 
 
 class ParserFeedbackCreate(BaseModel):
