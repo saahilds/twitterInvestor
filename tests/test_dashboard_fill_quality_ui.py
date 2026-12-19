@@ -15,3 +15,8 @@ def test_fill_quality_sits_between_chart_and_digest() -> None:
     assert "/dashboard/fill-quality" in html
     assert "CK fill" in html
     assert "Our fill" in html
+    assert 'id="fillQualityPanel"' in html
+    assert 'id="fillQualityToggle"' in html
+    assert "FILL_QUALITY_PREVIEW = 5" in html
+    assert "Show 5 most recent" in html
+    assert "newestFillQualityRows" in html

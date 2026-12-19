@@ -281,6 +281,38 @@
     }
     details.tickers-panel summary::-webkit-details-marker { display: none; }
     details.tickers-panel[open] summary { margin-bottom: 0.65rem; }
+    details.fill-quality-panel { margin: 0; }
+    details.fill-quality-panel summary {
+      cursor: pointer;
+      list-style: none;
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.75rem;
+      margin-bottom: 0.75rem;
+    }
+    details.fill-quality-panel summary::-webkit-details-marker { display: none; }
+    details.fill-quality-panel summary h2 {
+      margin: 0;
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+      font-weight: 700;
+    }
+    details.fill-quality-panel summary h2::before {
+      content: "▸";
+      display: inline-block;
+      margin-right: 0.4rem;
+      color: var(--muted);
+    }
+    details.fill-quality-panel[open] summary h2::before { content: "▾"; }
+    details.fill-quality-panel .hint { font-size: 0.75rem; color: var(--muted); }
+    .fill-quality-more {
+      margin-top: 0.7rem;
+      display: flex;
+      justify-content: flex-start;
+    }
     .ticker-filter {
       width: 100%;
       max-width: 220px;
@@ -552,10 +584,11 @@
       </section>
 
       <section class="section" aria-label="Fill quality">
-        <div class="section-head">
-          <h2>Fill quality</h2>
-          <span class="hint" id="fillQualityMeta">Individual live fills vs CK posted prices</span>
-        </div>
+        <details class="fill-quality-panel" id="fillQualityPanel" open>
+          <summary>
+            <h2>Fill quality</h2>
+            <span class="hint" id="fillQualityMeta">Individual live fills vs CK posted prices</span>
+          </summary>
         <div class="panel">
           <div class="table-toolbar" id="fillQualityToolbar">
             <select id="fillRange" aria-label="Fill quality time range">
@@ -606,7 +639,11 @@
             </table>
           </div>
           <p class="empty" id="fillQualityEmpty" style="display:none">No filled Individual trades match this filter.</p>
+          <div class="fill-quality-more">
+            <button type="button" id="fillQualityToggle" aria-expanded="false" hidden>Show all fills</button>
+          </div>
         </div>
+        </details>
       </section>
 
       <section class="section" aria-label="Daily digest">
@@ -853,6 +890,9 @@
     let fillTickerFilter = "";
     let fillActionFilter = "all";
     let fillSort = "newest";
+    let fillQualityExpanded = false;
+    let fillQualityRowsCache = [];
+    const FILL_QUALITY_PREVIEW = 5;
     let activeManager = null;
     let tweetTickerDebounce = null;
     let tradeTickerDebounce = null;
@@ -1745,16 +1785,33 @@
       return rows;
     }
 
+    function newestFillQualityRows(rows, limit) {
+      return [...rows]
+        .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
+        .slice(0, limit);
+    }
+
     function renderFillQuality(rows) {
+      fillQualityRowsCache = rows;
       const body = document.getElementById("fillQualityRows");
       const empty = document.getElementById("fillQualityEmpty");
       const meta = document.getElementById("fillQualityMeta");
+      const toggle = document.getElementById("fillQualityToggle");
+      const preview = !fillQualityExpanded && rows.length > FILL_QUALITY_PREVIEW;
+      const visible = preview ? newestFillQualityRows(rows, FILL_QUALITY_PREVIEW) : rows;
       body.innerHTML = "";
       empty.style.display = rows.length ? "none" : "block";
-      meta.textContent = rows.length
-        ? `${rows.length} Individual fill${rows.length === 1 ? "" : "s"} · CK posted price vs our fill`
-        : "Individual live fills vs CK posted prices";
-      for (const row of rows) {
+      if (!rows.length) {
+        meta.textContent = "Individual live fills vs CK posted prices";
+      } else if (preview) {
+        meta.textContent = `${FILL_QUALITY_PREVIEW} most recent of ${rows.length} Individual fills · CK posted price vs our fill`;
+      } else {
+        meta.textContent = `${rows.length} Individual fill${rows.length === 1 ? "" : "s"} · CK posted price vs our fill`;
+      }
+      toggle.hidden = rows.length <= FILL_QUALITY_PREVIEW;
+      toggle.setAttribute("aria-expanded", fillQualityExpanded ? "true" : "false");
+      toggle.textContent = fillQualityExpanded ? "Show 5 most recent" : `Show all ${rows.length} fills`;
+      for (const row of visible) {
         const tr = document.createElement("tr");
         const action = row.action === "BUY"
           ? '<span class="badge buy">buy</span>'
@@ -2436,6 +2493,10 @@
       fillTickerFilter = e.target.value;
       clearTimeout(fillTickerDebounce);
       fillTickerDebounce = setTimeout(reloadFillQuality, 250);
+    });
+    document.getElementById("fillQualityToggle").addEventListener("click", () => {
+      fillQualityExpanded = !fillQualityExpanded;
+      renderFillQuality(fillQualityRowsCache);
     });
     document.getElementById("fillCustomApply").addEventListener("click", () => {
       const sinceIso = localDatetimeToIso(document.getElementById("fillSince").value);
