@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from app.risk.risk_manager import RiskConfig
+from app.risk.selective_follow import SelectiveFollowConfig
 
 
 def make_risk_config(**overrides) -> RiskConfig:
@@ -18,6 +19,8 @@ def make_risk_config(**overrides) -> RiskConfig:
         "cooldown_seconds": 300,
         "duplicate_window_seconds": 300,
         "trading_window_enabled": False,
+        # Unit tests opt in explicitly; default off so existing suites stay stable.
+        "selective_follow": SelectiveFollowConfig(enabled=False),
     }
     defaults.update(overrides)
     return RiskConfig(**defaults)

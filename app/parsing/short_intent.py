@@ -132,8 +132,17 @@ def extract_limit_price(text: str) -> float | None:
     return price
 
 
-def extract_limit_price_for_ticker(text: str, ticker: str) -> float | None:
-    """Prefer the 'at $X' that sits on the same short clause as this ticker."""
+def extract_limit_price_for_ticker(
+    text: str,
+    ticker: str,
+    *,
+    allow_untied_fallback: bool = True,
+) -> float | None:
+    """Prefer the 'at $X' that sits on the same clause as this ticker.
+
+    When ``allow_untied_fallback`` is False, do not grab an unrelated price
+    elsewhere in the tweet (needed for multi-leg buys).
+    """
     if not text or not ticker:
         return None
     tag = _ticker_cashtag(ticker)
@@ -148,4 +157,6 @@ def extract_limit_price_for_ticker(text: str, ticker: str) -> float | None:
         price = float(raw)
         if price > 0:
             return price
+    if not allow_untied_fallback:
+        return None
     return extract_limit_price(text)

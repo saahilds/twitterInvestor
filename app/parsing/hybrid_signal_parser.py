@@ -37,6 +37,22 @@ from app.parsing.trade_header import TradeHeaderKind, classify_trade_header, has
 from app.parsing.x_chrome import strip_embedded_quote, strip_x_page_chrome
 
 
+def _buy_entry_price(text: str | None, ticker: str) -> float | None:
+    """Stated fill for a buy: require ``$TICKER`` before ``at $X`` on that clause."""
+    if not text or not ticker:
+        return None
+    tag = re.escape(ticker.upper())
+    match = re.search(
+        rf"\${tag}\b[\s\S]{{0,80}}?\bat\s*\$\s*(\d+(?:\.\d+)?)",
+        text,
+        re.IGNORECASE,
+    )
+    if match is None:
+        return None
+    price = float(match.group(1))
+    return price if price > 0 else None
+
+
 class HybridSignalParser:
     """Rules for ticker extraction; keywords + small ML model for buy/sell/ignore."""
 
@@ -700,6 +716,13 @@ class HybridSignalParser:
                     allow_from_to=False,
                 )
 
+        entry_price = None
+        if action == SignalAction.BUY:
+            # Buys: only "$TICKER … at $X" (not a prior short's price before this tag).
+            entry_price = _buy_entry_price(size_from, ticker)
+            if entry_price is None and sizing_text:
+                entry_price = _buy_entry_price(raw_text, ticker)
+
         return TradeSignal(
             source_tweet_id=source_tweet_id,
             ticker=ticker,
@@ -714,6 +737,7 @@ class HybridSignalParser:
             sell_sizing_explicit=sell_sizing_explicit,
             buy_conviction=buy_conviction,
             portfolio_allocation_pct=portfolio_allocation_pct,
+            entry_price=entry_price,
         )
 
     def _ml_usable(self, prediction: ActionPrediction) -> bool:
@@ -778,6 +802,12 @@ class HybridSignalParser:
                     allow_from_to=False,
                 )
 
+        entry_price = None
+        if prediction.action == SignalAction.BUY:
+            entry_price = _buy_entry_price(size_from, ticker)
+            if entry_price is None and sizing_text:
+                entry_price = _buy_entry_price(raw_text, ticker)
+
         return TradeSignal(
             source_tweet_id=source_tweet_id,
             ticker=ticker,
@@ -792,6 +822,7 @@ class HybridSignalParser:
             sell_sizing_explicit=sell_sizing_explicit,
             buy_conviction=buy_conviction,
             portfolio_allocation_pct=portfolio_allocation_pct,
+            entry_price=entry_price,
             needs_review=needs_review,
             review_reason=review_reason,
         )
