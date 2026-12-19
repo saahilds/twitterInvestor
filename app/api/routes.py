@@ -39,6 +39,9 @@ from app.models.schemas import (
     DashboardSnapshot,
     DashboardSignalLegRead,
     DashboardTweetRead,
+    FillQualityDashboardRead,
+    FillQualityRead,
+    FillQualitySummaryRead,
     HealthResponse,
     ParsedSignalRead,
     ParserFeedbackCreate,
@@ -105,7 +108,15 @@ from app.services.trade_query import (
     normalize_trade_sort,
     normalize_trade_status_filter,
 )
+from app.services.fill_quality import (
+    build_fill_quality_rows,
+    enrich_trade_reads,
+    mark_open_fill_quality_rows,
+    resolve_fill_quality_window,
+    summarize_fill_quality_rows,
+)
 from app.services.trade_status import TradeStatusSync
+from app.parsing.stated_fill import extract_stated_fill_price
 from app.services.worker import BotOrchestrator
 
 
@@ -151,11 +162,23 @@ def create_router(
             key=lambda row: (0 if row.action == SignalAction.SELL else 1, row.created_at),
         ):
             leg_trades = list(signal.trades) if signal.trades else []
-            leg_trade = max(leg_trades, key=lambda row: row.created_at) if leg_trades else None
+            individual_trades = [
+                row for row in leg_trades if (row.manager_id or "individual") == "individual"
+            ]
+            chosen_trades = individual_trades or leg_trades
+            leg_trade = max(chosen_trades, key=lambda row: row.created_at) if chosen_trades else None
             leg_buy = None
             if signal.action == SignalAction.BUY:
                 leg_buy = infer_buy_conviction(signal.raw_text or tweet.text).value
             label_key = (tweet.tweet_id, signal.ticker)
+            ck_fill = extract_stated_fill_price(
+                tweet.text,
+                signal.ticker,
+                action=signal.action.value,
+            )
+            our_fill = None
+            if leg_trade is not None and leg_trade.status == "filled":
+                our_fill = leg_trade.fill_price
             legs.append(
                 DashboardSignalLegRead(
                     signal_id=signal.id,
@@ -172,6 +195,8 @@ def create_router(
                     rationale=getattr(signal, "rationale", None),
                     open_short=bool(getattr(signal, "open_short", False)),
                     cover_short=bool(getattr(signal, "cover_short", False)),
+                    ck_fill_price=ck_fill,
+                    our_fill_price=our_fill,
                 )
             )
         if latest is not None:
@@ -655,7 +680,83 @@ def create_router(
                 mode_filter=normalize_trade_mode_filter(mode_filter),
                 sort=normalize_trade_sort(sort),
             )
-        return [TradeRead.model_validate(row) for row in rows]
+            payload = enrich_trade_reads(db, rows)
+        return [TradeRead.model_validate(row) for row in payload]
+
+    @router.get("/dashboard/fill-quality", response_model=FillQualityDashboardRead)
+    async def dashboard_fill_quality(
+        range_key: str = Query(default="1d", alias="range"),
+        since: datetime | None = Query(default=None),
+        until: datetime | None = Query(default=None),
+        limit: int = Query(default=MAX_TRADE_LIMIT, ge=1, le=MAX_TRADE_LIMIT),
+        ticker: str | None = Query(default=None),
+        action_filter: str = Query(default=DEFAULT_TRADE_ACTION_FILTER, alias="action"),
+        sort: str = Query(default=DEFAULT_TRADE_SORT),
+    ) -> FillQualityDashboardRead:
+        try:
+            since_dt, until_dt = resolve_fill_quality_window(
+                range_key=range_key,
+                since=since,
+                until=until,
+                now=datetime.now(timezone.utc),
+            )
+        except TweetWindowError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        with session_factory() as db:
+            rows = build_fill_quality_rows(
+                db,
+                since=since_dt,
+                until=until_dt,
+                limit=limit,
+                ticker=ticker,
+                action_filter=action_filter,
+                sort=sort,
+            )
+        summary = summarize_fill_quality_rows(rows)
+        trading_day = since is None and until is None and range_key == "1d"
+        if trading_day and summary.sell_count == 0 and rows and pnl_service is not None:
+            prices = pnl_service.quote_provider.get_prices(
+                [row.ticker for row in rows if row.action == "BUY"]
+            )
+            summary = mark_open_fill_quality_rows(rows, prices)
+        return FillQualityDashboardRead(
+            rows=[
+                FillQualityRead(
+                    trade_id=row.trade_id,
+                    created_at=row.created_at,
+                    ticker=row.ticker,
+                    action=row.action,
+                    quantity=row.quantity,
+                    amount_usd=row.amount_usd,
+                    our_fill_price=row.our_fill_price,
+                    ck_fill_price=row.ck_fill_price,
+                    fill_gap=row.fill_gap,
+                    fill_gap_pct=row.fill_gap_pct,
+                    avg_cost=row.avg_cost,
+                    our_realized_pnl=row.our_realized_pnl,
+                    our_realized_pnl_pct=row.our_realized_pnl_pct,
+                    ck_entry_price=row.ck_entry_price,
+                    ck_return_pct=row.ck_return_pct,
+                    source_tweet_id=row.source_tweet_id,
+                    tweet_text=row.tweet_text,
+                )
+                for row in rows
+            ],
+            summary=FillQualitySummaryRead(
+                fill_count=summary.fill_count,
+                priced_fill_count=summary.priced_fill_count,
+                avg_gap_pct=summary.avg_gap_pct,
+                sell_count=summary.sell_count,
+                our_closed_count=summary.our_closed_count,
+                our_realized_pnl=summary.our_realized_pnl,
+                our_realized_pnl_pct=summary.our_realized_pnl_pct,
+                our_avg_return_pct=summary.our_avg_return_pct,
+                ck_closed_count=summary.ck_closed_count,
+                ck_avg_return_pct=summary.ck_avg_return_pct,
+                pnl_mode=summary.pnl_mode,
+            ),
+        )
 
     @router.get("/dashboard/data", response_model=DashboardSnapshot)
     async def dashboard_data(
