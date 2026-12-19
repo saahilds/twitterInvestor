@@ -256,6 +256,7 @@ class FillQualitySummaryRead(BaseModel):
     our_avg_return_pct: float | None = None
     ck_closed_count: int
     ck_avg_return_pct: float | None = None
+    pnl_mode: str = "realized"
 
 
 class FillQualityDashboardRead(BaseModel):

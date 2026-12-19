@@ -4,9 +4,12 @@ from app.models.db_models import ParsedSignal, SignalAction, Trade, Tweet
 from app.services.fill_quality import (
     FillQualityRow,
     build_fill_quality_rows,
+    mark_open_fill_quality_rows,
+    resolve_fill_quality_window,
     sell_cost_snapshots,
     summarize_fill_quality_rows,
 )
+from app.services.tweet_query import resolve_tweet_window
 
 
 def _tweet(db, *, tweet_id: str, text: str, posted_at: datetime) -> Tweet:
@@ -338,4 +341,70 @@ def test_summary_totals_our_pnl_and_ck_average_return() -> None:
     assert summary.our_realized_pnl_pct == -5.0
     assert summary.our_avg_return_pct == -5.0
     assert summary.ck_closed_count == 2
+    assert summary.ck_avg_return_pct == 5.0
+    assert summary.pnl_mode == "realized"
+
+
+def test_trading_day_window_uses_last_session_on_weekend() -> None:
+    saturday = datetime(2026, 12, 19, 17, 0, tzinfo=timezone.utc)  # 12:00 PM ET
+    since, until = resolve_fill_quality_window(
+        range_key="1d",
+        since=None,
+        until=None,
+        now=saturday,
+    )
+    assert since == datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc)  # Friday 7:00 AM ET
+    assert until == datetime(2026, 12, 19, 1, 0, tzinfo=timezone.utc)  # Friday 8:00 PM ET
+
+
+def test_week_window_stays_on_the_shared_rolling_range() -> None:
+    saturday = datetime(2026, 12, 19, 17, 0, tzinfo=timezone.utc)
+    fill_since, fill_until = resolve_fill_quality_window(
+        range_key="1w",
+        since=None,
+        until=None,
+        now=saturday,
+    )
+    tweet_since, tweet_until = resolve_tweet_window(
+        range_key="1w",
+        since=None,
+        until=None,
+        now=saturday,
+    )
+    assert (fill_since, fill_until) == (tweet_since, tweet_until)
+
+
+def test_open_buys_mark_to_latest_when_nothing_sold() -> None:
+    rows = [
+        _summary_row(
+            trade_id=1,
+            action="BUY",
+            ticker="PANW",
+            quantity=0.1,
+            amount_usd=49.317,
+            our_fill_price=493.17,
+            ck_fill_price=493.62,
+            fill_gap_pct=-0.09,
+            avg_cost=None,
+            our_realized_pnl=None,
+            our_realized_pnl_pct=None,
+            ck_return_pct=None,
+        )
+    ]
+    summary = mark_open_fill_quality_rows(rows, {"PANW": 500.0})
+    assert summary.pnl_mode == "marked"
+    assert summary.our_realized_pnl is not None
+    assert abs(summary.our_realized_pnl - ((500.0 - 493.17) * 0.1)) < 1e-9
+    assert summary.ck_avg_return_pct is not None
+    assert abs(summary.ck_avg_return_pct - (((500.0 / 493.62) - 1.0) * 100.0)) < 1e-9
+
+
+def test_mark_leaves_realized_totals_when_a_sell_is_present() -> None:
+    rows = [
+        _summary_row(trade_id=1, action="BUY", our_realized_pnl=None, our_realized_pnl_pct=None, ck_return_pct=None),
+        _summary_row(trade_id=2, our_realized_pnl=10.0, our_realized_pnl_pct=10.0, ck_return_pct=5.0),
+    ]
+    summary = mark_open_fill_quality_rows(rows, {"RKLB": 200.0})
+    assert summary.pnl_mode == "realized"
+    assert summary.our_realized_pnl == 10.0
     assert summary.ck_avg_return_pct == 5.0

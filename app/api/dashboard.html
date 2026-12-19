@@ -313,7 +313,38 @@
       display: flex;
       justify-content: flex-start;
     }
-    .fill-quality-totals { margin-bottom: 0.85rem; }
+    .fill-quality-totals {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      gap: 0.85rem 1.25rem;
+      margin-bottom: 0.85rem;
+      padding-bottom: 0.75rem;
+      border-bottom: 1px solid var(--border);
+    }
+    .fill-quality-totals label {
+      display: block;
+      font-size: 0.65rem;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      font-weight: 600;
+    }
+    .fill-quality-totals .val {
+      font-size: 1.15rem;
+      font-weight: 650;
+      margin-top: 0.15rem;
+      font-variant-numeric: tabular-nums;
+    }
+    .fill-quality-totals .subval { font-size: 0.72rem; color: var(--muted); margin-top: 0.1rem; }
+    .fill-quality-totals select {
+      padding: 0.35rem 0.55rem;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg-elevated);
+      color: var(--text);
+      font-size: 0.75rem;
+    }
     tfoot td {
       font-weight: 650;
       border-top: 1px solid var(--border);
@@ -597,16 +628,36 @@
             <span class="hint" id="fillQualityMeta">Individual live fills vs CK posted prices</span>
           </summary>
         <div class="panel">
+          <div class="fill-quality-totals" id="fillQualityTotals">
+            <div>
+              <label for="fillRange">Timeframe</label>
+              <select id="fillRange" aria-label="Fill quality time range">
+                <option value="1d" selected>Trading day</option>
+                <option value="1w">1 Week</option>
+                <option value="1m">1 Month</option>
+                <option value="3m">3 Months</option>
+                <option value="ytd">YTD</option>
+                <option value="all">All</option>
+                <option value="custom">Custom…</option>
+              </select>
+            </div>
+            <div>
+              <label>Our P&amp;L</label>
+              <div class="val" id="fillOurPnl">—</div>
+              <div class="subval" id="fillOurPnlSub">Closed sells with a cost basis</div>
+            </div>
+            <div>
+              <label>CK return</label>
+              <div class="val" id="fillCkReturn">—</div>
+              <div class="subval" id="fillCkReturnSub">Average close return</div>
+            </div>
+            <div>
+              <label>Avg fill gap</label>
+              <div class="val" id="fillAvgGap">—</div>
+              <div class="subval" id="fillAvgGapSub">Our fill vs CK posted price</div>
+            </div>
+          </div>
           <div class="table-toolbar" id="fillQualityToolbar">
-            <select id="fillRange" aria-label="Fill quality time range">
-              <option value="1d">1 Day</option>
-              <option value="1w">1 Week</option>
-              <option value="1m">1 Month</option>
-              <option value="3m">3 Months</option>
-              <option value="ytd">YTD</option>
-              <option value="all" selected>All</option>
-              <option value="custom">Custom…</option>
-            </select>
             <input type="search" id="fillTickerFilter" placeholder="Ticker…" aria-label="Fill quality ticker filter" style="max-width:7rem" />
             <select id="fillActionFilter" aria-label="Fill quality action filter">
               <option value="all" selected>All actions</option>
@@ -626,23 +677,6 @@
             <span class="hint">–</span>
             <input type="datetime-local" id="fillUntil" aria-label="Fill quality range end" />
             <button type="button" id="fillCustomApply">Apply</button>
-          </div>
-          <div class="stat-grid fill-quality-totals" id="fillQualityTotals">
-            <div class="stat">
-              <label>Our total P&amp;L</label>
-              <div class="val" id="fillOurPnl">—</div>
-              <div class="subval" id="fillOurPnlSub">Closed sells with a cost basis</div>
-            </div>
-            <div class="stat">
-              <label>CK avg return</label>
-              <div class="val" id="fillCkReturn">—</div>
-              <div class="subval" id="fillCkReturnSub">Closes with a recoverable CK entry</div>
-            </div>
-            <div class="stat">
-              <label>Avg fill gap</label>
-              <div class="val" id="fillAvgGap">—</div>
-              <div class="subval" id="fillAvgGapSub">Our fill vs CK posted price</div>
-            </div>
           </div>
           <div class="table-scroll">
             <table>
@@ -921,7 +955,8 @@
     let tradeStatusFilter = "all";
     let tradeModeFilter = "all";
     let tradeSort = "newest";
-    let fillRangePreset = "all";
+    let fillRangePreset = "1d";
+    let fillQualitySummaryCache = null;
     let fillCustomSince = null;
     let fillCustomUntil = null;
     let fillTickerFilter = "";
@@ -1820,6 +1855,7 @@
       const payload = await res.json();
       const rows = Array.isArray(payload) ? payload : (payload.rows || []);
       const summary = Array.isArray(payload) ? null : payload.summary;
+      fillQualitySummaryCache = summary;
       renderFillQuality(rows, summary);
       return rows;
     }
@@ -1869,6 +1905,7 @@
         our_avg_return_pct: mean(ourReturns),
         ck_closed_count: ckReturns.length,
         ck_avg_return_pct: mean(ckReturns),
+        pnl_mode: ourPnls.length || ckReturns.length ? "realized" : "none",
       };
     }
 
@@ -1887,7 +1924,7 @@
         ourPnl.textContent = "—";
         ourSub.textContent = "Closed sells with a cost basis";
         ckRet.textContent = "—";
-        ckSub.textContent = "Closes with a recoverable CK entry";
+        ckSub.textContent = "Average close return";
         avgGap.textContent = "—";
         gapSub.textContent = "Our fill vs CK posted price";
         foot.style.display = "none";
@@ -1898,10 +1935,17 @@
       const ourBits = [];
       if (summary.our_realized_pnl_pct != null) ourBits.push(`${fmtSigned(summary.our_realized_pnl_pct, "%")} cost-weighted`);
       if (summary.our_avg_return_pct != null) ourBits.push(`avg close ${fmtSigned(summary.our_avg_return_pct, "%")}`);
-      ourBits.push(`${summary.our_closed_count} close${summary.our_closed_count === 1 ? "" : "s"}`);
+      if (summary.pnl_mode === "marked") {
+        ourBits.push("marked to latest price");
+        ourBits.push(`${summary.our_closed_count} open buy${summary.our_closed_count === 1 ? "" : "s"}`);
+      } else {
+        ourBits.push(`${summary.our_closed_count} close${summary.our_closed_count === 1 ? "" : "s"}`);
+      }
       ourSub.innerHTML = ourBits.join(" · ");
       ckRet.innerHTML = summary.ck_avg_return_pct != null ? fmtSigned(summary.ck_avg_return_pct, "%") : "—";
-      ckSub.textContent = `${summary.ck_closed_count} close${summary.ck_closed_count === 1 ? "" : "s"} with a CK entry`;
+      ckSub.textContent = summary.pnl_mode === "marked"
+        ? `${summary.ck_closed_count} open buy${summary.ck_closed_count === 1 ? "" : "s"} marked to latest`
+        : `${summary.ck_closed_count} close${summary.ck_closed_count === 1 ? "" : "s"} with a CK entry`;
       avgGap.innerHTML = summary.avg_gap_pct != null ? fmtSigned(summary.avg_gap_pct, "%") : "—";
       gapSub.textContent = `${summary.priced_fill_count} fill${summary.priced_fill_count === 1 ? "" : "s"} with a CK price`;
       footGap.innerHTML = summary.avg_gap_pct != null ? fmtSigned(summary.avg_gap_pct, "%") : "—";
@@ -2618,7 +2662,7 @@
     });
     document.getElementById("fillQualityToggle").addEventListener("click", () => {
       fillQualityExpanded = !fillQualityExpanded;
-      renderFillQuality(fillQualityRowsCache, summarizeFillQuality(fillQualityRowsCache));
+      renderFillQuality(fillQualityRowsCache, fillQualitySummaryCache || summarizeFillQuality(fillQualityRowsCache));
     });
     document.getElementById("fillCustomApply").addEventListener("click", () => {
       const sinceIso = localDatetimeToIso(document.getElementById("fillSince").value);

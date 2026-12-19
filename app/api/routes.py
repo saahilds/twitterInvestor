@@ -111,6 +111,8 @@ from app.services.trade_query import (
 from app.services.fill_quality import (
     build_fill_quality_rows,
     enrich_trade_reads,
+    mark_open_fill_quality_rows,
+    resolve_fill_quality_window,
     summarize_fill_quality_rows,
 )
 from app.services.trade_status import TradeStatusSync
@@ -683,7 +685,7 @@ def create_router(
 
     @router.get("/dashboard/fill-quality", response_model=FillQualityDashboardRead)
     async def dashboard_fill_quality(
-        range_key: str = Query(default="all", alias="range"),
+        range_key: str = Query(default="1d", alias="range"),
         since: datetime | None = Query(default=None),
         until: datetime | None = Query(default=None),
         limit: int = Query(default=MAX_TRADE_LIMIT, ge=1, le=MAX_TRADE_LIMIT),
@@ -692,7 +694,7 @@ def create_router(
         sort: str = Query(default=DEFAULT_TRADE_SORT),
     ) -> FillQualityDashboardRead:
         try:
-            since_dt, until_dt = resolve_tweet_window(
+            since_dt, until_dt = resolve_fill_quality_window(
                 range_key=range_key,
                 since=since,
                 until=until,
@@ -712,6 +714,12 @@ def create_router(
                 sort=sort,
             )
         summary = summarize_fill_quality_rows(rows)
+        trading_day = since is None and until is None and range_key == "1d"
+        if trading_day and summary.sell_count == 0 and rows and pnl_service is not None:
+            prices = pnl_service.quote_provider.get_prices(
+                [row.ticker for row in rows if row.action == "BUY"]
+            )
+            summary = mark_open_fill_quality_rows(rows, prices)
         return FillQualityDashboardRead(
             rows=[
                 FillQualityRead(
@@ -746,6 +754,7 @@ def create_router(
                 our_avg_return_pct=summary.our_avg_return_pct,
                 ck_closed_count=summary.ck_closed_count,
                 ck_avg_return_pct=summary.ck_avg_return_pct,
+                pnl_mode=summary.pnl_mode,
             ),
         )
 

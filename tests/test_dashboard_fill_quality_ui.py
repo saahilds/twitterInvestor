@@ -20,7 +20,10 @@ def test_fill_quality_sits_between_chart_and_digest() -> None:
     assert "FILL_QUALITY_PREVIEW = 5" in html
     assert "Show 5 most recent" in html
     assert "newestFillQualityRows" in html
-    assert "Our total P&amp;L" in html
-    assert "CK avg return" in html
+    assert "Our P&amp;L" in html
+    assert "CK return" in html
+    assert "Trading day" in html
+    assert 'let fillRangePreset = "1d"' in html
     assert "summarizeFillQuality" in html
     assert 'id="fillQualityFoot"' in html
+    assert 'id="fillQualityTotals"' in html

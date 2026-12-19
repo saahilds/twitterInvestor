@@ -9,13 +9,14 @@ from sqlalchemy.orm import Session
 from app.models.db_models import ParsedSignal, SignalAction, Trade, Tweet
 from app.parsing.stated_fill import extract_recap_entry_price, extract_stated_fill_price
 from app.portfolio.ledger import trade_effective_quantity, trade_unit_price
+from app.risk.market_hours import chart_session_bounds_utc
 from app.services.trade_query import (
     DEFAULT_TRADE_SORT,
     fetch_dashboard_trades,
     normalize_trade_action_filter,
     normalize_trade_sort,
 )
-from app.services.tweet_query import normalize_ticker_prefix
+from app.services.tweet_query import normalize_ticker_prefix, resolve_tweet_window
 
 FILL_QUALITY_MANAGER_ID = "individual"
 _FILLED = "filled"
@@ -42,6 +43,7 @@ class FillQualitySummary:
     our_avg_return_pct: float | None
     ck_closed_count: int
     ck_avg_return_pct: float | None
+    pnl_mode: str = "realized"
 
 
 @dataclass(slots=True)
@@ -250,7 +252,81 @@ def summarize_fill_quality_rows(rows: list[FillQualityRow]) -> FillQualitySummar
         our_avg_return_pct=_mean(our_returns),
         ck_closed_count=len(ck_returns),
         ck_avg_return_pct=_mean(ck_returns),
+        pnl_mode="realized" if our_pnls or ck_returns else "none",
     )
+
+
+def _buy_quantity(row: FillQualityRow) -> float | None:
+    if row.quantity is not None and row.quantity > 0:
+        return row.quantity
+    if row.our_fill_price and row.our_fill_price > 0 and row.amount_usd:
+        return row.amount_usd / row.our_fill_price
+    return None
+
+
+def mark_open_fill_quality_rows(
+    rows: list[FillQualityRow],
+    prices: dict[str, float | None],
+) -> FillQualitySummary:
+    """When the filter has buys and no sells, mark those opens to the latest price."""
+    summary = summarize_fill_quality_rows(rows)
+    if summary.sell_count > 0:
+        return summary
+
+    our_pnls: list[float] = []
+    our_costs: list[float] = []
+    ck_returns: list[float] = []
+    for row in rows:
+        if row.action != "BUY":
+            continue
+        last = prices.get(row.ticker.upper())
+        if last is None or last <= 0:
+            continue
+        qty = _buy_quantity(row)
+        if row.our_fill_price and row.our_fill_price > 0 and qty:
+            our_pnls.append((last - row.our_fill_price) * qty)
+            our_costs.append(row.our_fill_price * qty)
+        if row.ck_fill_price and row.ck_fill_price > 0:
+            ck_returns.append(((last / row.ck_fill_price) - 1.0) * 100.0)
+
+    our_pnl = sum(our_pnls) if our_pnls else None
+    our_cost = sum(our_costs) if our_costs else None
+    our_pnl_pct = (our_pnl / our_cost) * 100.0 if our_pnl is not None and our_cost else None
+    mode = "marked" if our_pnls or ck_returns else "none"
+    return FillQualitySummary(
+        fill_count=summary.fill_count,
+        priced_fill_count=summary.priced_fill_count,
+        avg_gap_pct=summary.avg_gap_pct,
+        sell_count=summary.sell_count,
+        our_closed_count=len(our_pnls),
+        our_realized_pnl=our_pnl,
+        our_realized_pnl_pct=our_pnl_pct,
+        our_avg_return_pct=_mean(
+            [
+                ((prices[row.ticker.upper()] / row.our_fill_price) - 1.0) * 100.0
+                for row in rows
+                if row.action == "BUY"
+                and row.our_fill_price
+                and prices.get(row.ticker.upper())
+            ]
+        ),
+        ck_closed_count=len(ck_returns),
+        ck_avg_return_pct=_mean(ck_returns),
+        pnl_mode=mode,
+    )
+
+
+def resolve_fill_quality_window(
+    *,
+    range_key: str,
+    since: datetime | None,
+    until: datetime | None,
+    now: datetime | None = None,
+) -> tuple[datetime | None, datetime]:
+    """Trading-day 1d uses the 7:00 AM–8:00 PM ET session, else the shared tweet window."""
+    if since is None and until is None and range_key == "1d":
+        return chart_session_bounds_utc(now)
+    return resolve_tweet_window(range_key=range_key, since=since, until=until, now=now)
 
 
 def build_fill_quality_rows(
