@@ -27,3 +27,8 @@ def test_fill_quality_sits_between_chart_and_digest() -> None:
     assert "summarizeFillQuality" in html
     assert 'id="fillQualityFoot"' in html
     assert 'id="fillQualityTotals"' in html
+    assert "fill-quality-toolbar" in html
+    assert "fill-quality-range" in html
+    assert 'grid-template-columns: max-content repeat(3, minmax(0, 1fr))' in html
+    assert ".table-toolbar.fill-quality-toolbar" in html
+    assert 'ourBits.map((bit) => `<div>${bit}</div>`)' in html
