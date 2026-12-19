@@ -245,6 +245,24 @@ class FillQualityRead(BaseModel):
     tweet_text: str | None = None
 
 
+class FillQualitySummaryRead(BaseModel):
+    fill_count: int
+    priced_fill_count: int
+    avg_gap_pct: float | None = None
+    sell_count: int
+    our_closed_count: int
+    our_realized_pnl: float | None = None
+    our_realized_pnl_pct: float | None = None
+    our_avg_return_pct: float | None = None
+    ck_closed_count: int
+    ck_avg_return_pct: float | None = None
+
+
+class FillQualityDashboardRead(BaseModel):
+    rows: list[FillQualityRead]
+    summary: FillQualitySummaryRead
+
+
 class ParserFeedbackCreate(BaseModel):
     tweet_id: str
     correct_action: SignalAction

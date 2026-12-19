@@ -31,6 +31,20 @@ class SellBasis:
 
 
 @dataclass(slots=True)
+class FillQualitySummary:
+    fill_count: int
+    priced_fill_count: int
+    avg_gap_pct: float | None
+    sell_count: int
+    our_closed_count: int
+    our_realized_pnl: float | None
+    our_realized_pnl_pct: float | None
+    our_avg_return_pct: float | None
+    ck_closed_count: int
+    ck_avg_return_pct: float | None
+
+
+@dataclass(slots=True)
 class FillQualityRow:
     trade_id: int
     created_at: datetime
@@ -177,6 +191,66 @@ def ck_return_pct(ck_exit: float | None, ck_entry: float | None) -> float | None
     if ck_exit is None or ck_entry is None or ck_entry <= 0:
         return None
     return ((ck_exit / ck_entry) - 1.0) * 100.0
+
+
+def _mean(values: list[float]) -> float | None:
+    if not values:
+        return None
+    return sum(values) / len(values)
+
+
+def _sell_cost_basis(row: FillQualityRow) -> float | None:
+    if row.our_realized_pnl is None:
+        return None
+    if row.our_realized_pnl_pct not in (None, 0):
+        return row.our_realized_pnl / (row.our_realized_pnl_pct / 100.0)
+    if row.avg_cost is not None and row.quantity:
+        return row.avg_cost * row.quantity
+    return None
+
+
+def summarize_fill_quality_rows(rows: list[FillQualityRow]) -> FillQualitySummary:
+    """Totals for the current fill-quality filter.
+
+    Our P&L is the sum of realized dollars on sells with a cost basis, and the
+    matching cost-weighted return. CK's total is the equal-weight average of
+    recoverable close returns, because his posted sizes are not our fills.
+    """
+    gap_pcts = [row.fill_gap_pct for row in rows if row.fill_gap_pct is not None]
+    sells = [row for row in rows if row.action == "SELL"]
+    our_pnls: list[float] = []
+    our_returns: list[float] = []
+    our_costs: list[float] = []
+    ck_returns: list[float] = []
+    for row in sells:
+        if row.our_realized_pnl is not None:
+            our_pnls.append(row.our_realized_pnl)
+            basis = _sell_cost_basis(row)
+            if basis is not None and basis > 0:
+                our_costs.append(basis)
+        if row.our_realized_pnl_pct is not None:
+            our_returns.append(row.our_realized_pnl_pct)
+        if row.ck_return_pct is not None:
+            ck_returns.append(row.ck_return_pct)
+
+    our_pnl = sum(our_pnls) if our_pnls else None
+    our_cost = sum(our_costs) if our_costs else None
+    our_pnl_pct = None
+    if our_pnl is not None and our_cost:
+        our_pnl_pct = (our_pnl / our_cost) * 100.0
+
+    return FillQualitySummary(
+        fill_count=len(rows),
+        priced_fill_count=len(gap_pcts),
+        avg_gap_pct=_mean(gap_pcts),
+        sell_count=len(sells),
+        our_closed_count=len(our_pnls),
+        our_realized_pnl=our_pnl,
+        our_realized_pnl_pct=our_pnl_pct,
+        our_avg_return_pct=_mean(our_returns),
+        ck_closed_count=len(ck_returns),
+        ck_avg_return_pct=_mean(ck_returns),
+    )
 
 
 def build_fill_quality_rows(

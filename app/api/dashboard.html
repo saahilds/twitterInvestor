@@ -313,6 +313,13 @@
       display: flex;
       justify-content: flex-start;
     }
+    .fill-quality-totals { margin-bottom: 0.85rem; }
+    tfoot td {
+      font-weight: 650;
+      border-top: 1px solid var(--border);
+      border-bottom: none;
+      padding-top: 0.7rem;
+    }
     .ticker-filter {
       width: 100%;
       max-width: 220px;
@@ -620,6 +627,23 @@
             <input type="datetime-local" id="fillUntil" aria-label="Fill quality range end" />
             <button type="button" id="fillCustomApply">Apply</button>
           </div>
+          <div class="stat-grid fill-quality-totals" id="fillQualityTotals">
+            <div class="stat">
+              <label>Our total P&amp;L</label>
+              <div class="val" id="fillOurPnl">—</div>
+              <div class="subval" id="fillOurPnlSub">Closed sells with a cost basis</div>
+            </div>
+            <div class="stat">
+              <label>CK avg return</label>
+              <div class="val" id="fillCkReturn">—</div>
+              <div class="subval" id="fillCkReturnSub">Closes with a recoverable CK entry</div>
+            </div>
+            <div class="stat">
+              <label>Avg fill gap</label>
+              <div class="val" id="fillAvgGap">—</div>
+              <div class="subval" id="fillAvgGapSub">Our fill vs CK posted price</div>
+            </div>
+          </div>
           <div class="table-scroll">
             <table>
               <thead>
@@ -636,6 +660,19 @@
                 </tr>
               </thead>
               <tbody id="fillQualityRows"></tbody>
+              <tfoot id="fillQualityFoot">
+                <tr>
+                  <td>All matching</td>
+                  <td></td>
+                  <td></td>
+                  <td>—</td>
+                  <td>—</td>
+                  <td id="fillFootGap">—</td>
+                  <td>—</td>
+                  <td id="fillFootOur">—</td>
+                  <td id="fillFootCk">—</td>
+                </tr>
+              </tfoot>
             </table>
           </div>
           <p class="empty" id="fillQualityEmpty" style="display:none">No filled Individual trades match this filter.</p>
@@ -1780,8 +1817,10 @@
     async function loadFillQuality() {
       const res = await fetch(buildFillQualityUrl());
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const rows = await res.json();
-      renderFillQuality(rows);
+      const payload = await res.json();
+      const rows = Array.isArray(payload) ? payload : (payload.rows || []);
+      const summary = Array.isArray(payload) ? null : payload.summary;
+      renderFillQuality(rows, summary);
       return rows;
     }
 
@@ -1791,8 +1830,91 @@
         .slice(0, limit);
     }
 
-    function renderFillQuality(rows) {
+    function fillQualityCostBasis(row) {
+      if (row.our_realized_pnl == null) return null;
+      if (row.our_realized_pnl_pct != null && row.our_realized_pnl_pct !== 0) {
+        return row.our_realized_pnl / (row.our_realized_pnl_pct / 100);
+      }
+      if (row.avg_cost != null && row.quantity) return row.avg_cost * row.quantity;
+      return null;
+    }
+
+    function summarizeFillQuality(rows) {
+      const gapPcts = rows.map((row) => row.fill_gap_pct).filter((value) => value != null);
+      const sells = rows.filter((row) => row.action === "SELL");
+      const ourPnls = [];
+      const ourReturns = [];
+      const ourCosts = [];
+      const ckReturns = [];
+      for (const row of sells) {
+        if (row.our_realized_pnl != null) {
+          ourPnls.push(row.our_realized_pnl);
+          const basis = fillQualityCostBasis(row);
+          if (basis != null && basis > 0) ourCosts.push(basis);
+        }
+        if (row.our_realized_pnl_pct != null) ourReturns.push(row.our_realized_pnl_pct);
+        if (row.ck_return_pct != null) ckReturns.push(row.ck_return_pct);
+      }
+      const mean = (values) => (values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null);
+      const ourPnl = ourPnls.length ? ourPnls.reduce((sum, value) => sum + value, 0) : null;
+      const ourCost = ourCosts.length ? ourCosts.reduce((sum, value) => sum + value, 0) : null;
+      return {
+        fill_count: rows.length,
+        priced_fill_count: gapPcts.length,
+        avg_gap_pct: mean(gapPcts),
+        sell_count: sells.length,
+        our_closed_count: ourPnls.length,
+        our_realized_pnl: ourPnl,
+        our_realized_pnl_pct: ourPnl != null && ourCost ? (ourPnl / ourCost) * 100 : null,
+        our_avg_return_pct: mean(ourReturns),
+        ck_closed_count: ckReturns.length,
+        ck_avg_return_pct: mean(ckReturns),
+      };
+    }
+
+    function renderFillQualityTotals(summary) {
+      const ourPnl = document.getElementById("fillOurPnl");
+      const ourSub = document.getElementById("fillOurPnlSub");
+      const ckRet = document.getElementById("fillCkReturn");
+      const ckSub = document.getElementById("fillCkReturnSub");
+      const avgGap = document.getElementById("fillAvgGap");
+      const gapSub = document.getElementById("fillAvgGapSub");
+      const foot = document.getElementById("fillQualityFoot");
+      const footGap = document.getElementById("fillFootGap");
+      const footOur = document.getElementById("fillFootOur");
+      const footCk = document.getElementById("fillFootCk");
+      if (!summary || !summary.fill_count) {
+        ourPnl.textContent = "—";
+        ourSub.textContent = "Closed sells with a cost basis";
+        ckRet.textContent = "—";
+        ckSub.textContent = "Closes with a recoverable CK entry";
+        avgGap.textContent = "—";
+        gapSub.textContent = "Our fill vs CK posted price";
+        foot.style.display = "none";
+        return;
+      }
+      foot.style.display = "";
+      ourPnl.innerHTML = summary.our_realized_pnl != null ? fmtSigned(summary.our_realized_pnl) : "—";
+      const ourBits = [];
+      if (summary.our_realized_pnl_pct != null) ourBits.push(`${fmtSigned(summary.our_realized_pnl_pct, "%")} cost-weighted`);
+      if (summary.our_avg_return_pct != null) ourBits.push(`avg close ${fmtSigned(summary.our_avg_return_pct, "%")}`);
+      ourBits.push(`${summary.our_closed_count} close${summary.our_closed_count === 1 ? "" : "s"}`);
+      ourSub.innerHTML = ourBits.join(" · ");
+      ckRet.innerHTML = summary.ck_avg_return_pct != null ? fmtSigned(summary.ck_avg_return_pct, "%") : "—";
+      ckSub.textContent = `${summary.ck_closed_count} close${summary.ck_closed_count === 1 ? "" : "s"} with a CK entry`;
+      avgGap.innerHTML = summary.avg_gap_pct != null ? fmtSigned(summary.avg_gap_pct, "%") : "—";
+      gapSub.textContent = `${summary.priced_fill_count} fill${summary.priced_fill_count === 1 ? "" : "s"} with a CK price`;
+      footGap.innerHTML = summary.avg_gap_pct != null ? fmtSigned(summary.avg_gap_pct, "%") : "—";
+      footOur.innerHTML = summary.our_realized_pnl != null
+        ? `${fmtSigned(summary.our_realized_pnl)} ${summary.our_realized_pnl_pct != null ? fmtSigned(summary.our_realized_pnl_pct, "%") : ""}`.trim()
+        : "—";
+      footCk.innerHTML = summary.ck_avg_return_pct != null ? fmtSigned(summary.ck_avg_return_pct, "%") : "—";
+    }
+
+    function renderFillQuality(rows, summary) {
       fillQualityRowsCache = rows;
+      const totals = summary || summarizeFillQuality(rows);
+      renderFillQualityTotals(totals);
       const body = document.getElementById("fillQualityRows");
       const empty = document.getElementById("fillQualityEmpty");
       const meta = document.getElementById("fillQualityMeta");
@@ -2496,7 +2618,7 @@
     });
     document.getElementById("fillQualityToggle").addEventListener("click", () => {
       fillQualityExpanded = !fillQualityExpanded;
-      renderFillQuality(fillQualityRowsCache);
+      renderFillQuality(fillQualityRowsCache, summarizeFillQuality(fillQualityRowsCache));
     });
     document.getElementById("fillCustomApply").addEventListener("click", () => {
       const sinceIso = localDatetimeToIso(document.getElementById("fillSince").value);

@@ -39,7 +39,9 @@ from app.models.schemas import (
     DashboardSnapshot,
     DashboardSignalLegRead,
     DashboardTweetRead,
+    FillQualityDashboardRead,
     FillQualityRead,
+    FillQualitySummaryRead,
     HealthResponse,
     ParsedSignalRead,
     ParserFeedbackCreate,
@@ -106,7 +108,11 @@ from app.services.trade_query import (
     normalize_trade_sort,
     normalize_trade_status_filter,
 )
-from app.services.fill_quality import build_fill_quality_rows, enrich_trade_reads
+from app.services.fill_quality import (
+    build_fill_quality_rows,
+    enrich_trade_reads,
+    summarize_fill_quality_rows,
+)
 from app.services.trade_status import TradeStatusSync
 from app.parsing.stated_fill import extract_stated_fill_price
 from app.services.worker import BotOrchestrator
@@ -675,7 +681,7 @@ def create_router(
             payload = enrich_trade_reads(db, rows)
         return [TradeRead.model_validate(row) for row in payload]
 
-    @router.get("/dashboard/fill-quality", response_model=list[FillQualityRead])
+    @router.get("/dashboard/fill-quality", response_model=FillQualityDashboardRead)
     async def dashboard_fill_quality(
         range_key: str = Query(default="all", alias="range"),
         since: datetime | None = Query(default=None),
@@ -684,7 +690,7 @@ def create_router(
         ticker: str | None = Query(default=None),
         action_filter: str = Query(default=DEFAULT_TRADE_ACTION_FILTER, alias="action"),
         sort: str = Query(default=DEFAULT_TRADE_SORT),
-    ) -> list[FillQualityRead]:
+    ) -> FillQualityDashboardRead:
         try:
             since_dt, until_dt = resolve_tweet_window(
                 range_key=range_key,
@@ -705,28 +711,43 @@ def create_router(
                 action_filter=action_filter,
                 sort=sort,
             )
-        return [
-            FillQualityRead(
-                trade_id=row.trade_id,
-                created_at=row.created_at,
-                ticker=row.ticker,
-                action=row.action,
-                quantity=row.quantity,
-                amount_usd=row.amount_usd,
-                our_fill_price=row.our_fill_price,
-                ck_fill_price=row.ck_fill_price,
-                fill_gap=row.fill_gap,
-                fill_gap_pct=row.fill_gap_pct,
-                avg_cost=row.avg_cost,
-                our_realized_pnl=row.our_realized_pnl,
-                our_realized_pnl_pct=row.our_realized_pnl_pct,
-                ck_entry_price=row.ck_entry_price,
-                ck_return_pct=row.ck_return_pct,
-                source_tweet_id=row.source_tweet_id,
-                tweet_text=row.tweet_text,
-            )
-            for row in rows
-        ]
+        summary = summarize_fill_quality_rows(rows)
+        return FillQualityDashboardRead(
+            rows=[
+                FillQualityRead(
+                    trade_id=row.trade_id,
+                    created_at=row.created_at,
+                    ticker=row.ticker,
+                    action=row.action,
+                    quantity=row.quantity,
+                    amount_usd=row.amount_usd,
+                    our_fill_price=row.our_fill_price,
+                    ck_fill_price=row.ck_fill_price,
+                    fill_gap=row.fill_gap,
+                    fill_gap_pct=row.fill_gap_pct,
+                    avg_cost=row.avg_cost,
+                    our_realized_pnl=row.our_realized_pnl,
+                    our_realized_pnl_pct=row.our_realized_pnl_pct,
+                    ck_entry_price=row.ck_entry_price,
+                    ck_return_pct=row.ck_return_pct,
+                    source_tweet_id=row.source_tweet_id,
+                    tweet_text=row.tweet_text,
+                )
+                for row in rows
+            ],
+            summary=FillQualitySummaryRead(
+                fill_count=summary.fill_count,
+                priced_fill_count=summary.priced_fill_count,
+                avg_gap_pct=summary.avg_gap_pct,
+                sell_count=summary.sell_count,
+                our_closed_count=summary.our_closed_count,
+                our_realized_pnl=summary.our_realized_pnl,
+                our_realized_pnl_pct=summary.our_realized_pnl_pct,
+                our_avg_return_pct=summary.our_avg_return_pct,
+                ck_closed_count=summary.ck_closed_count,
+                ck_avg_return_pct=summary.ck_avg_return_pct,
+            ),
+        )
 
     @router.get("/dashboard/data", response_model=DashboardSnapshot)
     async def dashboard_data(

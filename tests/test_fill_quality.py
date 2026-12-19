@@ -1,7 +1,12 @@
 from datetime import datetime, timedelta, timezone
 
 from app.models.db_models import ParsedSignal, SignalAction, Trade, Tweet
-from app.services.fill_quality import build_fill_quality_rows, sell_cost_snapshots
+from app.services.fill_quality import (
+    FillQualityRow,
+    build_fill_quality_rows,
+    sell_cost_snapshots,
+    summarize_fill_quality_rows,
+)
 
 
 def _tweet(db, *, tweet_id: str, text: str, posted_at: datetime) -> Tweet:
@@ -263,3 +268,74 @@ def test_average_cost_snapshot_uses_prior_buys() -> None:
     )
     snapshots = sell_cost_snapshots([buy, add, sell])
     assert snapshots[3].avg_cost == (200 + 120) / 3
+
+
+def _summary_row(**overrides) -> FillQualityRow:
+    payload = dict(
+        trade_id=1,
+        created_at=datetime(2026, 12, 18, tzinfo=timezone.utc),
+        ticker="RKLB",
+        action="SELL",
+        quantity=1.0,
+        amount_usd=50.0,
+        our_fill_price=110.0,
+        ck_fill_price=100.0,
+        fill_gap=10.0,
+        fill_gap_pct=10.0,
+        avg_cost=100.0,
+        our_realized_pnl=10.0,
+        our_realized_pnl_pct=10.0,
+        ck_entry_price=80.0,
+        ck_return_pct=25.0,
+        source_tweet_id="t1",
+        tweet_text=None,
+    )
+    payload.update(overrides)
+    return FillQualityRow(**payload)
+
+
+def test_summary_totals_our_pnl_and_ck_average_return() -> None:
+    rows = [
+        _summary_row(
+            trade_id=1,
+            action="BUY",
+            fill_gap_pct=2.0,
+            our_realized_pnl=None,
+            our_realized_pnl_pct=None,
+            ck_return_pct=None,
+            avg_cost=None,
+        ),
+        _summary_row(trade_id=2, our_realized_pnl=10.0, our_realized_pnl_pct=10.0, ck_return_pct=20.0),
+        _summary_row(
+            trade_id=3,
+            ticker="NBIS",
+            quantity=2.0,
+            avg_cost=50.0,
+            our_realized_pnl=-20.0,
+            our_realized_pnl_pct=-20.0,
+            ck_return_pct=-10.0,
+            fill_gap_pct=-1.0,
+        ),
+        _summary_row(
+            trade_id=4,
+            ticker="LITE",
+            our_realized_pnl=None,
+            our_realized_pnl_pct=None,
+            avg_cost=None,
+            ck_return_pct=None,
+            fill_gap_pct=None,
+            ck_fill_price=None,
+        ),
+    ]
+    summary = summarize_fill_quality_rows(rows)
+    assert summary.fill_count == 4
+    assert summary.priced_fill_count == 3
+    assert summary.avg_gap_pct == (2.0 + 10.0 - 1.0) / 3
+    assert summary.sell_count == 3
+    assert summary.our_closed_count == 2
+    assert summary.our_realized_pnl == -10.0
+    # $100 basis on the first close and $100 basis on the second.
+    assert summary.our_realized_pnl_pct == -5.0
+    assert summary.our_avg_return_pct == -5.0
+    assert summary.ck_closed_count == 2
+    assert summary.ck_avg_return_pct == 5.0
