@@ -51,11 +51,34 @@ async def test_resolve_live_sell_order_uses_current_holdings() -> None:
         logger=logging.getLogger("test"),
     )
 
+    manager._sleeve_shares = lambda ticker: 8.0  # type: ignore[method-assign]
     sizing = await manager._resolve_live_sell_order("ASTS", 1.0)
 
     assert sizing is not None
     assert sizing.quantity == 8.0
     broker.get_holding.assert_called_once_with("ASTS")
+
+
+@pytest.mark.asyncio
+async def test_resolve_live_sell_order_caps_to_sleeve_shares() -> None:
+    broker = MagicMock(spec=RobinhoodBroker)
+    broker.get_holding = MagicMock(return_value=(_holding(quantity=8.0), None))
+    broker.get_portfolio_metrics = MagicMock(return_value=_portfolio_metrics())
+
+    manager = AccountManager(
+        config=AccountManagerConfig(id="joint", robinhood_account="joint"),
+        settings=Settings(),
+        broker=broker,
+        risk_manager=RiskManager(make_risk_config(cooldown_seconds=0, duplicate_window_seconds=0)),
+        session_factory=MagicMock(),
+        logger=logging.getLogger("test"),
+    )
+    manager._sleeve_shares = lambda ticker: 1.5  # type: ignore[method-assign]
+
+    sizing = await manager._resolve_live_sell_order("ASTS", 1.0)
+
+    assert sizing is not None
+    assert sizing.quantity == 1.5
 
 
 @pytest.mark.asyncio

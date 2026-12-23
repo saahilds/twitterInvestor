@@ -399,6 +399,7 @@ def _tweet_to_ingested(tweet: Tweet) -> IngestedTweet:
         fetched_at=tweet.fetched_at,
         is_reply=tweet.is_reply,
         is_retweet=tweet.is_retweet,
+        text_truncated=bool(getattr(tweet, "text_truncated", False)),
     )
 
 

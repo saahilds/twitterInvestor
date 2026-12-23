@@ -2,7 +2,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from app.execution.buying_power import parse_cash_amount, parse_money
+from app.execution.buying_power import (
+    cash_available_from_account_profile,
+    parse_cash_amount,
+    parse_money,
+)
 
 
 @dataclass(slots=True)
@@ -181,9 +185,9 @@ def fetch_portfolio_metrics(account_number: str | None = None) -> BrokerPortfoli
     else:
         portfolio_equity = equity if equity is not None else extended_equity
 
-    cash = parse_money(account_dict.get("cash"))
-    if cash is None:
-        cash = parse_money(account_dict.get("portfolio_cash"))
+    # Same trading-cash figure the buy path uses: the larger of settled cash
+    # and portfolio_cash, never buying power.
+    cash = cash_available_from_account_profile(account_dict)
 
     profile_market_value = parse_money(portfolio_dict.get("market_value"))
     stocks_plus_cash = resolve_stocks_plus_cash(

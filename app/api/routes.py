@@ -963,6 +963,7 @@ def create_router(
             fetched_at=tweet.fetched_at,
             is_reply=bool(tweet.is_reply),
             is_retweet=bool(tweet.is_retweet),
+            text_truncated=bool(getattr(tweet, "text_truncated", False)),
         )
 
     @router.post(

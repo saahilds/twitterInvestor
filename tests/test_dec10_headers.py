@@ -232,6 +232,7 @@ def _seed_swing_buy(session_factory, *, quantity: float) -> None:
                 quantity=quantity,
                 status="filled",
                 simulation=False,
+                broker_order_id="swing-buy-1",
                 fill_price=50,
                 manager_id="individual",
                 created_at=now,

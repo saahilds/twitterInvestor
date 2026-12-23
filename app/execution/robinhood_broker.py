@@ -179,6 +179,46 @@ class RobinhoodBroker:
         metrics = fetch_portfolio_metrics(self._account_number)
         return holdings, metrics, None
 
+    def get_quote(self, ticker: str) -> tuple[float | None, float | None]:
+        """Return (bid, ask) for a price-limit check. Missing sides are None."""
+        if rh is None:
+            return None, None
+        if self._ensure_live_session() is not None:
+            return None, None
+        symbol = ticker.upper()
+        bid = None
+        ask = None
+        try:
+            quote = rh.stocks.get_stock_quote_by_symbol(symbol)
+            if isinstance(quote, list) and quote:
+                quote = quote[0]
+            if isinstance(quote, dict):
+                last = _positive_quote(
+                    quote.get("last_trade_price") or quote.get("lastTradePrice")
+                )
+                bid = _positive_quote(quote.get("bid_price") or quote.get("bidPrice")) or last
+                ask = _positive_quote(
+                    quote.get("ask_price")
+                    or quote.get("askPrice")
+                    or quote.get("last_trade_price")
+                )
+        except Exception:
+            bid = None
+            ask = None
+        if bid is None or ask is None:
+            try:
+                pricebook = rh.stocks.get_pricebook_by_symbol(symbol)
+                if isinstance(pricebook, list) and pricebook:
+                    pricebook = pricebook[0]
+                if isinstance(pricebook, dict):
+                    if bid is None:
+                        bid = _pricebook_side(pricebook.get("bids"))
+                    if ask is None:
+                        ask = _pricebook_side(pricebook.get("asks"))
+            except Exception:
+                pass
+        return bid, ask
+
     def get_cash_available_usd(self) -> float | None:
         if rh is None:
             return None
@@ -872,3 +912,20 @@ class RobinhoodBroker:
     def _extended_hours(self) -> bool:
         """Whether to submit with Robinhood extendedHours=true."""
         return self._session_order_flags()[1]
+
+
+def _positive_quote(value: object) -> float | None:
+    try:
+        price = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return price if price > 0 else None
+
+
+def _pricebook_side(levels: object) -> float | None:
+    if not isinstance(levels, list) or not levels:
+        return None
+    top = levels[0]
+    if isinstance(top, dict):
+        return _positive_quote(top.get("price"))
+    return None

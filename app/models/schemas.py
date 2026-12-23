@@ -18,6 +18,8 @@ class IngestedTweet(BaseModel):
     fetched_at: datetime
     is_reply: bool
     is_retweet: bool
+    text_truncated: bool = False
+    media_urls: list[str] = Field(default_factory=list)
 
 
 class TradeSignal(BaseModel):

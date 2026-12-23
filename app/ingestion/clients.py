@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import logging
 from pathlib import Path
@@ -31,6 +31,8 @@ class TweetData:
     is_reply: bool
     is_retweet: bool
     url: str | None = None
+    text_truncated: bool = False
+    media_urls: list[str] = field(default_factory=list)
 
 
 _EXTRACT_ARTICLE_ROWS_JS = """(articles) => {
@@ -39,12 +41,16 @@ _EXTRACT_ARTICLE_ROWS_JS = """(articles) => {
     const timeNode = article.querySelector('time');
     const tweetTextNode = article.querySelector('[data-testid="tweetText"]');
     const text = tweetTextNode ? tweetTextNode.innerText : article.innerText;
+    const media = [...article.querySelectorAll('img')]
+      .map((img) => img.getAttribute('src') || '')
+      .filter((src) => src.includes('pbs.twimg.com/media'));
     return {
       href: linkNode ? linkNode.getAttribute('href') : null,
       datetime: timeNode ? timeNode.getAttribute('datetime') : null,
       text: text || '',
       isReply: article.innerText.includes('Replying to'),
       isRetweet: article.innerText.includes('Reposted'),
+      media: media,
     };
   });
 }"""
@@ -105,6 +111,7 @@ class PlaywrightTwitterClient:
         self._login_checked = False
         self._lock = asyncio.Lock()
         self._heavy_resources_blocked = False
+        self._full_text_cache: dict[str, str] = {}
 
     async def park(self) -> None:
         """Point the attached tab at about:blank so X's scripts stop running."""
@@ -587,7 +594,7 @@ class PlaywrightTwitterClient:
             await posts_tab.first.click(timeout=5_000)
             await page.wait_for_timeout(750)
 
-    async def _extract_profile_rows(self, page: Page) -> list[dict]:
+    async def _extract_raw_profile_rows(self, page: Page) -> list[dict]:
         try:
             rows = await page.eval_on_selector_all("article", _EXTRACT_ARTICLE_ROWS_JS)
             if isinstance(rows, list):
@@ -597,6 +604,94 @@ class PlaywrightTwitterClient:
             if PlaywrightTimeoutError is not None and isinstance(exc, PlaywrightTimeoutError):
                 raise RuntimeError("playwright_timeout_loading_x_profile") from exc
             raise
+
+    async def _expand_show_more(self, page: Page) -> None:
+        selectors = (
+            '[data-testid="tweet-text-show-more-link"]',
+            'article span:text-is("Show more")',
+            'article button:text-is("Show more")',
+        )
+        for selector in selectors:
+            locator = page.locator(selector)
+            try:
+                count = await locator.count()
+            except Exception:
+                continue
+            for index in range(min(count, 20)):
+                try:
+                    await locator.nth(index).click(timeout=1_500)
+                except Exception:
+                    continue
+        try:
+            await page.wait_for_timeout(350)
+        except Exception:
+            return
+
+    async def _read_status_post(self, page: Page, tweet_id: str, url: str) -> dict | None:
+        detail = None
+        try:
+            detail = await page.context.new_page()
+            status_timeout = min(self.timeout_ms, 20_000)
+            await detail.goto(url, wait_until="domcontentloaded", timeout=status_timeout)
+            await detail.wait_for_selector("article", timeout=status_timeout)
+            await self._expand_show_more(detail)
+            rows = await self._extract_raw_profile_rows(detail)
+            for row in rows:
+                if _extract_status_id(str(row.get("href") or "")) == tweet_id:
+                    return row
+            return None
+        except Exception as exc:
+            self.logger.warning(
+                "tweet_status_expand_failed",
+                extra={"event_type": "tweet_text", "tweet_id": tweet_id, "error": str(exc)},
+            )
+            return None
+        finally:
+            if detail is not None:
+                try:
+                    await detail.close()
+                except Exception:
+                    pass
+
+    async def _complete_profile_rows(self, page: Page, rows: list[dict]) -> list[dict]:
+        from app.parsing.tweet_text import tweet_needs_full_text, tweet_text_is_truncated
+
+        # Do not click Show more on the timeline. That control can navigate the
+        # profile tab away from the feed. Expand on a separate status page.
+        completed: list[dict] = []
+        status_budget = 8
+        for row in rows:
+            text = str(row.get("text") or "")
+            href = str(row.get("href") or "")
+            tweet_id = _extract_status_id(href)
+            cached = self._full_text_cache.get(tweet_id or "")
+            if cached and len(cached) >= len(text) and not tweet_text_is_truncated(cached):
+                row = {**row, "text": cached, "text_truncated": False}
+                completed.append(row)
+                continue
+            needs_full = bool(tweet_id) and (tweet_text_is_truncated(text) or tweet_needs_full_text(text))
+            expanded = False
+            if needs_full and status_budget > 0:
+                status_budget -= 1
+                url = href if href.startswith("http") else f"https://x.com{href}"
+                fuller = await self._read_status_post(page, tweet_id or "", url)
+                if fuller is not None and str(fuller.get("text") or "").strip():
+                    full_text = str(fuller.get("text") or "")
+                    if len(full_text) >= len(text) and not tweet_text_is_truncated(full_text):
+                        row = {**row, "text": full_text}
+                        if fuller.get("media"):
+                            row["media"] = fuller.get("media")
+                        text = full_text
+                        expanded = True
+                        self._full_text_cache[tweet_id or ""] = full_text
+            truncated = tweet_text_is_truncated(text) or (needs_full and not expanded)
+            row = {**row, "text_truncated": truncated}
+            completed.append(row)
+        return completed
+
+    async def _extract_profile_rows(self, page: Page) -> list[dict]:
+        rows = await self._extract_raw_profile_rows(page)
+        return await self._complete_profile_rows(page, rows)
 
     async def _scroll_collect_tweets(
         self,
@@ -713,6 +808,10 @@ def _row_to_tweet(row: dict) -> TweetData | None:
     # rewritten into something that looks like our own alert.
     text = raw_text if row.get("isRetweet") else strip_x_page_chrome(raw_text)
     absolute_url = href if isinstance(href, str) and href.startswith("http") else f"https://x.com{href}"
+    from app.parsing.tweet_text import tweet_text_is_truncated
+
+    media = row.get("media") if isinstance(row.get("media"), list) else []
+    truncated = bool(row.get("text_truncated")) or tweet_text_is_truncated(text) or tweet_text_is_truncated(raw_text)
     return TweetData(
         tweet_id=tweet_id,
         text=text,
@@ -720,6 +819,8 @@ def _row_to_tweet(row: dict) -> TweetData | None:
         is_reply=bool(row.get("isReply")),
         is_retweet=bool(row.get("isRetweet")),
         url=absolute_url,
+        text_truncated=truncated,
+        media_urls=[str(item) for item in media if item],
     )
 
 
@@ -818,6 +919,9 @@ def _rows_to_tweets(rows: list[dict]) -> list[TweetData]:
         posted_at = _parse_x_datetime(row.get("datetime"))
         text = (row.get("text") or "").strip()
         absolute_url = href if isinstance(href, str) and href.startswith("http") else f"https://x.com{href}"
+        from app.parsing.tweet_text import tweet_text_is_truncated
+
+        media = row.get("media") if isinstance(row.get("media"), list) else []
         tweets.append(
             TweetData(
                 tweet_id=tweet_id,
@@ -826,6 +930,8 @@ def _rows_to_tweets(rows: list[dict]) -> list[TweetData]:
                 is_reply=bool(row.get("isReply")),
                 is_retweet=bool(row.get("isRetweet")),
                 url=absolute_url,
+                text_truncated=bool(row.get("text_truncated")) or tweet_text_is_truncated(text),
+                media_urls=[str(item) for item in media if item],
             )
         )
     return tweets

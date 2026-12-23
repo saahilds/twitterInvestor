@@ -19,6 +19,7 @@ def test_average_cost_buy_then_sell_realized() -> None:
                 limit_price=100.0,
                 status="filled",
                 simulation=False,
+                broker_order_id="ord-1",
             ),
             TradeLot(
                 trade_id=2,
@@ -30,6 +31,7 @@ def test_average_cost_buy_then_sell_realized() -> None:
                 limit_price=110.0,
                 status="filled",
                 simulation=False,
+                broker_order_id="ord-2",
             ),
             TradeLot(
                 trade_id=3,
@@ -41,6 +43,7 @@ def test_average_cost_buy_then_sell_realized() -> None:
                 limit_price=120.0,
                 status="filled",
                 simulation=False,
+                broker_order_id="ord-3",
             ),
         ],
         include_simulation=True,

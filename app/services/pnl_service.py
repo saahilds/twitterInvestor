@@ -53,6 +53,7 @@ class PnlService:
                     limit_price=trade.limit_price,
                     status=trade.status,
                     simulation=trade.simulation,
+                    broker_order_id=trade.broker_order_id,
                 )
                 for trade in trades
             ]

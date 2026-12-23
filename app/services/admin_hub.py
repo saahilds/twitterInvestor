@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
@@ -10,6 +11,7 @@ from sqlalchemy.orm import Session, selectinload
 from app.models.db_models import (
     AdminActionDismissal,
     ParsedSignal,
+    PortfolioSyncReport,
     SignalAction,
     Trade,
     Tweet,
@@ -147,6 +149,34 @@ def list_admin_actions(
                 detail="; ".join(bad)[:180],
                 tweet_id=tweet.tweet_id,
                 created_at=tweet.posted_at,
+                primary="Open tweet",
+            )
+        )
+
+    reports = db.execute(
+        select(PortfolioSyncReport)
+        .where(PortfolioSyncReport.complete.is_(True))
+        .order_by(PortfolioSyncReport.created_at.desc())
+        .limit(limit)
+    ).scalars().all()
+    for report in reports:
+        try:
+            trades = json.loads(report.trades_json or "[]")
+        except json.JSONDecodeError:
+            trades = []
+        if not isinstance(trades, list) or not trades:
+            continue
+        key = f"portfolio_sync:{report.tweet_id}"
+        if key in dismissed:
+            continue
+        items.append(
+            AdminActionItem(
+                item_key=key,
+                kind="portfolio_sync",
+                title="Portfolio update needs trades",
+                detail=(report.detail or f"{len(trades)} trades")[:180],
+                tweet_id=report.tweet_id,
+                created_at=report.created_at,
                 primary="Open tweet",
             )
         )

@@ -36,6 +36,7 @@ class Tweet(Base):
     url: Mapped[str | None] = mapped_column(String(512), nullable=True)
     uncertain: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     bot_parse_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    text_truncated: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
 
     parsed_signals: Mapped[list["ParsedSignal"]] = relationship(back_populates="tweet")
 
@@ -171,6 +172,19 @@ class TweetLabel(Base):
     allocation_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
     sell_fraction: Mapped[float | None] = mapped_column(Float, nullable=True)
     labeled_by: Mapped[str] = mapped_column(String(64), default="human")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)
+
+
+class PortfolioSyncReport(Base):
+    """Latest CK portfolio-update comparison. Report only; never places orders."""
+
+    __tablename__ = "portfolio_sync_reports"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tweet_id: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    complete: Mapped[bool] = mapped_column(Boolean, default=False)
+    trades_json: Mapped[str] = mapped_column(Text, default="[]")
+    detail: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)
 
 

@@ -82,6 +82,7 @@ class BotOrchestrator:
         self._last_rh_refresh_check_at = 0.0
         self._feed_idle: bool | None = None
         self._host_chrome_stopped = False
+        self._last_trade_reconcile_at = 0.0
 
     def start(self) -> None:
         if self._task and not self._task.done():
@@ -311,6 +312,23 @@ class BotOrchestrator:
                     )
 
         for tweet in new_tweets:
+            from app.parsing.performance_recap import is_performance_recap
+            from app.parsing.portfolio_image import is_portfolio_update
+            from app.parsing.tweet_text import tweet_text_is_truncated
+
+            if tweet.text_truncated or tweet_text_is_truncated(tweet.text):
+                await self._hold_tweet_for_review(tweet, known_tickers, "tweet_truncated")
+                continue
+            if is_performance_recap(tweet.text):
+                self.logger.info(
+                    "performance_recap_not_traded",
+                    extra={"event_type": "tweet_guard", "tweet_id": tweet.tweet_id},
+                )
+                continue
+            if is_portfolio_update(tweet.text):
+                await self._review_portfolio_update(tweet)
+                continue
+
             signals = self.parser.parse(
                 tweet.text,
                 source_tweet_id=tweet.tweet_id,
@@ -365,6 +383,7 @@ class BotOrchestrator:
         await self._maybe_alert_robinhood_session()
         await self._maybe_alert_robinhood_auth_age()
         await self._release_deferred_orders()
+        await self._maybe_reconcile_trades(now_mono)
 
         if self.settings.snapshot_enabled:
             interval = max(60, self.settings.snapshot_interval_seconds)
@@ -689,6 +708,85 @@ class BotOrchestrator:
             },
             dedupe_key=f"uncertain_tweet:{tweet.tweet_id}",
         )
+
+
+    async def _hold_tweet_for_review(
+        self,
+        tweet,
+        known_tickers: set[str],
+        reason: str,
+    ) -> None:
+        signals = self.parser.parse(
+            tweet.text,
+            source_tweet_id=tweet.tweet_id,
+            extra_known_tickers=known_tickers,
+        )
+        held = False
+        for signal in signals:
+            if signal.action not in {SignalAction.BUY, SignalAction.SELL}:
+                continue
+            signal.needs_review = True
+            signal.review_reason = reason
+            for manager in self.managers:
+                if not manager.config.enabled:
+                    continue
+                await manager.record_held_signal(signal, tweet, rejection_reason=reason)
+                held = True
+        self.logger.info(
+            "tweet_held_untradeable",
+            extra={
+                "event_type": "tweet_guard",
+                "tweet_id": tweet.tweet_id,
+                "reason": reason,
+                "held_legs": held,
+            },
+        )
+
+    async def _review_portfolio_update(self, tweet) -> None:
+        from app.services.portfolio_sync import review_portfolio_update
+
+        manager = next(
+            (item for item in self.managers if item.config.enabled and item.id == "individual"),
+            None,
+        ) or next((item for item in self.managers if item.config.enabled), None)
+        if manager is None:
+            return
+        try:
+            await review_portfolio_update(
+                tweet=tweet,
+                manager=manager,
+                session_factory=self.session_factory,
+                logger=self.logger,
+                sleeve_usd=self.settings.resolved_ck_portfolio_usd,
+            )
+        except Exception as exc:
+            self.logger.warning(
+                "portfolio_sync_failed",
+                extra={"event_type": "portfolio_sync", "tweet_id": tweet.tweet_id, "error": str(exc)},
+            )
+
+    async def _maybe_reconcile_trades(self, now_mono: float) -> None:
+        if now_mono - self._last_trade_reconcile_at < 60:
+            return
+        from app.services.trade_reconcile import reconcile_open_trades
+
+        for manager in self.managers:
+            if not manager.config.enabled:
+                continue
+            try:
+                with self.session_factory() as db:
+                    await reconcile_open_trades(
+                        db,
+                        manager.trade_status_sync,
+                        logger=self.logger,
+                        manager_id=manager.id,
+                    )
+            except Exception as exc:
+                self.logger.warning(
+                    "trade_reconcile_failed",
+                    extra={"event_type": "trade_status", "manager_id": manager.id, "error": str(exc)},
+                )
+        self._last_trade_reconcile_at = now_mono
 
 
 def _iso_utc(moment: datetime | None) -> str | None:

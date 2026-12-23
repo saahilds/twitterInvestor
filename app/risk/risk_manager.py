@@ -219,7 +219,7 @@ class RiskManager:
             if normalized_trade <= 0 or normalized_trade < min_notional:
                 return RiskCheckResult(allowed=False, reason="insufficient_cash")
 
-        # Buys are sized from settled cash (see buying_power.cash_available_from_account_profile).
+        # Buys are sized from cash, including unsettled sale proceeds in portfolio_cash.
         # Never let a notional through that is larger than that cash figure.
         if (
             signal.action == SignalAction.BUY

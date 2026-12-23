@@ -241,6 +241,7 @@ def migrate_supervisor_columns(engine: Engine) -> None:
         with engine.begin() as connection:
             _add(connection, "tweets", existing, "uncertain", "BOOLEAN DEFAULT 0")
             _add(connection, "tweets", existing, "bot_parse_json", "TEXT")
+            _add(connection, "tweets", existing, "text_truncated", "BOOLEAN DEFAULT 0")
 
     if "parsed_signals" in tables:
         existing = {column["name"] for column in inspector.get_columns("parsed_signals")}
@@ -260,6 +261,26 @@ def migrate_supervisor_columns(engine: Engine) -> None:
         ExternalDecision.__table__.create(bind=engine)
 
 
+def migrate_portfolio_sync_reports_table(engine: Engine) -> None:
+    inspector = inspect(engine)
+    if "portfolio_sync_reports" in inspector.get_table_names():
+        return
+    from app.models.db_models import PortfolioSyncReport
+
+    PortfolioSyncReport.__table__.create(bind=engine)
+
+
+def migrate_tweet_text_truncated(engine: Engine) -> None:
+    inspector = inspect(engine)
+    if "tweets" not in inspector.get_table_names():
+        return
+    existing = {column["name"] for column in inspector.get_columns("tweets")}
+    if "text_truncated" in existing:
+        return
+    with engine.begin() as connection:
+        connection.execute(text("ALTER TABLE tweets ADD COLUMN text_truncated BOOLEAN DEFAULT 0"))
+
+
 def run_migrations(engine: Engine) -> None:
     migrate_trades_table(engine)
     migrate_parsed_signals_table(engine)
@@ -273,3 +294,5 @@ def run_migrations(engine: Engine) -> None:
     migrate_parsed_signals_deferred_orders(engine)
     migrate_parsed_signals_short_fields(engine)
     migrate_supervisor_columns(engine)
+    migrate_tweet_text_truncated(engine)
+    migrate_portfolio_sync_reports_table(engine)

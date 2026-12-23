@@ -241,6 +241,11 @@ class TweetIngestionService:
                     select(Tweet).where(Tweet.tweet_id == payload.tweet_id)
                 ).scalar_one_or_none()
                 if exists:
+                    if _fuller_tweet_text(exists.text, payload.text):
+                        exists.text = payload.text
+                        exists.text_truncated = bool(payload.text_truncated)
+                    elif payload.text_truncated:
+                        exists.text_truncated = True
                     skipped_duplicate += 1
                     continue
 
@@ -252,6 +257,7 @@ class TweetIngestionService:
                     is_reply=payload.is_reply,
                     is_retweet=payload.is_retweet,
                     url=payload.url,
+                    text_truncated=bool(payload.text_truncated),
                 )
                 db.add(tweet)
                 db.flush()
@@ -266,6 +272,8 @@ class TweetIngestionService:
                         fetched_at=tweet.fetched_at,
                         is_reply=tweet.is_reply,
                         is_retweet=tweet.is_retweet,
+                        text_truncated=bool(tweet.text_truncated),
+                        media_urls=list(payload.media_urls),
                     )
                 )
                 if log_each_new:
@@ -295,6 +303,18 @@ class TweetIngestionService:
         if len(normalized) <= limit:
             return normalized
         return f"{normalized[:limit]}..."
+
+
+def _fuller_tweet_text(stored: str | None, incoming: str | None) -> bool:
+    """Replace a stored post when a later read recovered more of the same tweet."""
+    if not incoming:
+        return False
+    current = stored or ""
+    if len(incoming) <= len(current):
+        return False
+    from app.parsing.tweet_text import tweet_text_is_truncated
+
+    return tweet_text_is_truncated(current) or len(current) >= 260 or not current
 
 
 def _looks_like_x_login_error(message: str | None) -> bool:

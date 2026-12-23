@@ -165,6 +165,21 @@ class AccountManager:
                 rejection_reason="manager_paused",
             )
 
+        if not admin_override:
+            from app.parsing.tweet_text import order_block_reason
+
+            block = order_block_reason(tweet.text, text_truncated=bool(tweet.text_truncated))
+            if block == "tweet_truncated":
+                signal.needs_review = True
+                signal.review_reason = block
+                return await self.record_held_signal(signal, tweet, rejection_reason=block)
+            if block:
+                return ManagerExecutionResult(
+                    manager_id=self.id,
+                    allowed=False,
+                    rejection_reason=block,
+                )
+
         if signal.action == SignalAction.STOP_LOSS:
             return await self._place_or_replace_stop(
                 signal,
@@ -192,6 +207,16 @@ class AccountManager:
             holding = await self._fetch_holding(signal.ticker)
         if signal.open_short:
             open_short_market_value_usd, short_book_known = await self._short_book_market_value()
+
+        if (
+            signal.action == SignalAction.SELL
+            and not signal.open_short
+            and signal.ticker
+            and holding is not None
+        ):
+            sleeve_shares = self._sleeve_shares(signal.ticker)
+            if sleeve_shares is not None:
+                holding = _cap_holding_to_swing(holding, sleeve_shares)
 
         if signal.swing_exit and signal.action == SignalAction.SELL and signal.ticker:
             with self.session_factory() as db:
@@ -382,6 +407,20 @@ class AccountManager:
                     allowed=False,
                     rejection_reason=QUEUED_FOR_MARKET_OPEN,
                 )
+
+            if risk_result.allowed and not admin_override and not should_queue:
+                price_hold = await self._price_guard_reason(signal, tweet)
+                if price_hold:
+                    risk_result = risk_result.model_copy(
+                        update={"allowed": False, "reason": price_hold}
+                    )
+                    parsed_signal = db.execute(
+                        select(ParsedSignal).where(ParsedSignal.id == parsed_signal_id)
+                    ).scalar_one()
+                    parsed_signal.needs_review = True
+                    parsed_signal.review_reason = price_hold
+                    parsed_signal.rejection_reason = price_hold
+                    db.commit()
 
             if not risk_result.allowed:
                 if signal.action not in {SignalAction.IGNORE, SignalAction.WATCH}:
@@ -693,6 +732,10 @@ class AccountManager:
             )
 
         holding = await self._fetch_holding(ticker) if isinstance(self.broker, RobinhoodBroker) else None
+        if holding is not None:
+            sleeve_shares = self._sleeve_shares(ticker)
+            if sleeve_shares is not None:
+                holding = _cap_holding_to_swing(holding, sleeve_shares)
         quantity = None
         if holding is not None and holding.quantity > 0:
             fraction = signal.sell_fraction if signal.sell_fraction is not None else 1.0
@@ -1353,6 +1396,12 @@ class AccountManager:
             return None
         if holding is None or holding.quantity <= 0:
             return None
+        sleeve_shares = self._sleeve_shares(ticker)
+        if sleeve_shares is None or sleeve_shares <= 0:
+            return None
+        holding = _cap_holding_to_swing(holding, sleeve_shares)
+        if holding.quantity <= 0:
+            return None
 
         portfolio_value = await self._fetch_portfolio_value()
         from app.risk.portfolio_sizing import resolve_max_sell_notional_usd
@@ -1398,6 +1447,83 @@ class AccountManager:
             },
             dedupe_key=f"uncertain_tweet:{tweet.tweet_id}:swing_exit",
         )
+
+    def _include_simulation_lots(self) -> bool:
+        return not (
+            isinstance(self.broker, RobinhoodBroker) and self.settings.live_trading_enabled
+        )
+
+    def _sleeve_shares(self, ticker: str) -> float | None:
+        from app.portfolio.sleeve_shares import sleeve_position
+
+        try:
+            with self.session_factory() as db:
+                position = sleeve_position(
+                    db,
+                    manager_id=self.id,
+                    ticker=ticker,
+                    include_simulation=self._include_simulation_lots(),
+                )
+                return max(0.0, position.shares_held)
+        except Exception:
+            self.logger.warning(
+                "sleeve_shares_unavailable",
+                extra={"event_type": "holdings", "manager_id": self.id, "ticker": ticker.upper()},
+            )
+            return None
+
+    def _sleeve_average_cost(self, ticker: str) -> float | None:
+        from app.portfolio.sleeve_shares import sleeve_position
+
+        try:
+            with self.session_factory() as db:
+                position = sleeve_position(
+                    db,
+                    manager_id=self.id,
+                    ticker=ticker,
+                    include_simulation=self._include_simulation_lots(),
+                )
+                if position.shares_held <= 0 or position.avg_cost_basis <= 0:
+                    return None
+                return position.avg_cost_basis
+        except Exception:
+            return None
+
+    async def _price_guard_reason(self, signal: TradeSignal, tweet: IngestedTweet) -> str | None:
+        if not isinstance(self.broker, RobinhoodBroker):
+            return None
+        if signal.action not in {SignalAction.BUY, SignalAction.SELL}:
+            return None
+        if signal.open_short or signal.cover_short or not signal.ticker:
+            return None
+        from app.parsing.stated_fill import extract_stated_fill_price
+        from app.risk.price_guard import buy_price_decision, sell_price_decision
+
+        stated = signal.entry_price or extract_stated_fill_price(
+            tweet.text or signal.raw_text,
+            signal.ticker,
+            signal.action.value,
+        )
+        if stated is None:
+            return None
+        quote_fn = getattr(self.broker, "get_quote", None)
+        if not callable(quote_fn):
+            return "price_quote_unavailable"
+        try:
+            bid, ask = await asyncio.to_thread(quote_fn, signal.ticker)
+        except Exception:
+            return "price_quote_unavailable"
+        if signal.action == SignalAction.BUY:
+            decision = buy_price_decision(ask=ask, stated_price=stated)
+        else:
+            decision = sell_price_decision(
+                bid=bid,
+                stated_price=stated,
+                average_cost=self._sleeve_average_cost(signal.ticker),
+            )
+        if decision.allowed:
+            return None
+        return decision.reason
 
     async def _fetch_holding(self, ticker: str) -> BrokerHolding | None:
         getter = getattr(self.broker, "get_holding", None)
@@ -1459,4 +1585,5 @@ def _ingested_from_tweet(tweet: Tweet) -> IngestedTweet:
         fetched_at=tweet.fetched_at,
         is_reply=tweet.is_reply,
         is_retweet=tweet.is_retweet,
+        text_truncated=bool(getattr(tweet, "text_truncated", False)),
     )

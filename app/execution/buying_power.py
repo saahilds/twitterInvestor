@@ -18,15 +18,22 @@ def parse_cash_amount(value: object) -> float | None:
 
 
 def cash_available_from_account_profile(profile: dict) -> float | None:
-    """Return spendable cash only — never buying_power (margin)."""
+    """Return spendable cash only — never buying_power (margin).
+
+    Robinhood ``cash`` is settled cash. ``portfolio_cash`` also includes
+    unsettled sale proceeds that can already buy stock. Use the larger of
+    those two so a same-day sale can fund a buy, and never read
+    ``buying_power``.
+    """
     if not isinstance(profile, dict):
         return None
 
-    for key in ("cash", "portfolio_cash", "cash_available_for_withdrawal"):
-        amount = parse_cash_amount(profile.get(key))
-        if amount is not None:
-            return amount
-    return None
+    cash = parse_cash_amount(profile.get("cash"))
+    portfolio_cash = parse_cash_amount(profile.get("portfolio_cash"))
+    spendable = [amount for amount in (cash, portfolio_cash) if amount is not None]
+    if spendable:
+        return max(spendable)
+    return parse_cash_amount(profile.get("cash_available_for_withdrawal"))
 
 
 def fetch_robinhood_cash_available_usd(account_number: str | None = None) -> float | None:

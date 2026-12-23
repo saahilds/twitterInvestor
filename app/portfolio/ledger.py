@@ -5,8 +5,6 @@ from typing import Iterable
 
 from app.models.db_models import SignalAction
 
-_COUNTABLE_STATUSES = frozenset({"filled", "simulated", "submitted", "open"})
-
 
 @dataclass(slots=True)
 class TradeLot:
@@ -19,6 +17,7 @@ class TradeLot:
     limit_price: float | None
     status: str
     simulation: bool
+    broker_order_id: str | None = None
 
 
 @dataclass(slots=True)
@@ -73,6 +72,20 @@ def trade_effective_quantity(*, quantity: float | None, amount_usd: float, price
     return None
 
 
+def trade_counts_as_shares(trade: TradeLot, *, include_simulation: bool = True) -> bool:
+    """Only a completed fill is a holding.
+
+    Live rows need status filled and a broker order id. Submitted, open, and
+    rows with no broker order id are not shares. Simulation fills count only
+    when the caller asks for them.
+    """
+    if trade.simulation:
+        return include_simulation and trade.status in {"filled", "simulated"}
+    if trade.status != "filled":
+        return False
+    return bool(trade.broker_order_id)
+
+
 def build_portfolio_ledger(
     trades: Iterable[TradeLot],
     *,
@@ -83,9 +96,7 @@ def build_portfolio_ledger(
     ordered = sorted(trades, key=lambda row: row.trade_id)
 
     for trade in ordered:
-        if trade.status not in _COUNTABLE_STATUSES:
-            continue
-        if trade.simulation and not include_simulation:
+        if not trade_counts_as_shares(trade, include_simulation=include_simulation):
             continue
 
         price = trade_unit_price(
