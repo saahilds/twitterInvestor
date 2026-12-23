@@ -20,6 +20,7 @@ from app.risk.portfolio_sizing import (
 )
 from app.risk.sell_sizing import holding_market_value_usd, resolve_sell_order, sell_fraction_to_target_weight
 from app.parsing.option_guard import is_option_like_ticker
+from app.risk.selective_follow import SelectiveFollowConfig, evaluate_signal
 from app.services.uncertain_tweets import HELD_FOR_SUPERVISOR
 
 _NOT_A_PRIOR_ORDER = frozenset({HELD_FOR_SUPERVISOR, "swing_exit_unmatched"})
@@ -51,6 +52,7 @@ class RiskConfig:
     min_sell_notional_usd: float = 1.0
     watchlist_stale_days: int = 30
     watchlist_max_conviction_score: float = 5.0
+    selective_follow: SelectiveFollowConfig | None = None
 
 
 _PENDING_SHORT_STATUSES = frozenset(
@@ -121,6 +123,22 @@ class RiskManager:
             portfolio_value_usd=portfolio_value_usd,
             simulation_portfolio_usd=self.config.ck_portfolio_usd,
         )
+        selective = self.config.selective_follow
+        if selective is not None and selective.enabled:
+            decision = evaluate_signal(
+                action=signal.action.value,
+                ticker=ticker,
+                raw_text=signal.raw_text,
+                alloc_pct=signal.portfolio_allocation_pct,
+                entry_price=signal.entry_price,
+                open_short=bool(signal.open_short),
+                cover_short=bool(signal.cover_short),
+                portfolio_usd=portfolio,
+                config=selective,
+            )
+            if not decision.allowed:
+                return RiskCheckResult(allowed=False, reason=decision.reason or "selective_follow")
+
         min_notional = resolve_min_trade_notional_usd(
             portfolio,
             min_trade_notional_pct=self.config.min_trade_notional_pct,
@@ -130,6 +148,7 @@ class RiskManager:
         sell_fraction: float | None = None
         sell_quantity: float | None = None
         buy_conviction: BuyConviction | None = None
+        short_size_reason: str | None = None
         if signal.open_short:
             sized = self._size_short_open(
                 signal,
@@ -140,7 +159,7 @@ class RiskManager:
             )
             if isinstance(sized, RiskCheckResult):
                 return sized
-            normalized_trade, sell_quantity = sized
+            normalized_trade, sell_quantity, short_size_reason = sized
             is_new_ticker = holding is None or holding.quantity >= 0
         elif signal.cover_short:
             if self.config.live_trading_enabled and cash_available_usd is None:
@@ -311,7 +330,7 @@ class RiskManager:
                     )
 
         if signal.open_short:
-            reason = "short_open"
+            reason = short_size_reason or "short_open"
         elif signal.cover_short:
             reason = "short_cover"
         elif signal.action == SignalAction.SELL:
@@ -336,7 +355,7 @@ class RiskManager:
         portfolio: float,
         holding: BrokerHolding | None,
         min_notional: float,
-    ) -> RiskCheckResult | tuple[float, float]:
+    ) -> RiskCheckResult | tuple[float, float, str | None]:
         if holding is not None and holding.quantity > 0:
             return RiskCheckResult(allowed=False, reason=f"already_long:{ticker}")
         price = signal.entry_price
@@ -351,7 +370,31 @@ class RiskManager:
         quantity = notional / float(price)
         if quantity <= 0:
             return RiskCheckResult(allowed=False, reason="invalid_short_size")
-        return notional, quantity
+
+        selective = self.config.selective_follow
+        if selective is not None and selective.enabled and quantity < 1.0:
+            decision = evaluate_signal(
+                action=signal.action.value,
+                ticker=ticker,
+                raw_text=signal.raw_text,
+                alloc_pct=float(pct),
+                entry_price=float(price),
+                open_short=True,
+                portfolio_usd=portfolio,
+                config=selective,
+            )
+            if not decision.allowed:
+                return RiskCheckResult(
+                    allowed=False, reason=decision.reason or "selective_short_fractional"
+                )
+            if decision.short_quantity is not None and decision.short_notional_usd is not None:
+                return (
+                    decision.short_notional_usd,
+                    decision.short_quantity,
+                    decision.reason or "selective_short_round_up",
+                )
+
+        return notional, quantity, None
 
     def _size_short_cover(
         self,
