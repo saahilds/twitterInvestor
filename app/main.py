@@ -17,6 +17,7 @@ from app.execution.robinhood_broker import RobinhoodBroker
 from app.execution.robinhood_session import RobinhoodSessionManager
 from app.parsing.factory import build_signal_parser
 from app.risk.risk_manager import RiskConfig, RiskManager
+from app.risk.selective_follow import SelectiveFollowConfig
 from app.runtime import build_ingestion_service, build_logger, build_twitter_client
 from app.services.account_manager import AccountManager
 from app.services.alerts import AlertService
@@ -92,6 +93,14 @@ risk_config = RiskConfig(
     min_sell_notional_usd=settings.min_sell_notional_usd,
     watchlist_stale_days=settings.watchlist_stale_days,
     watchlist_max_conviction_score=settings.watchlist_max_conviction_score,
+    selective_follow=SelectiveFollowConfig(
+        enabled=settings.selective_follow_enabled,
+        min_buy_alloc_pct=settings.selective_follow_min_buy_alloc_pct,
+        max_buy_entry_price=settings.selective_follow_max_buy_entry_price,
+        min_buy_entry_price=settings.selective_follow_min_buy_entry_price,
+        short_round_up_max_entry_price=settings.selective_follow_short_round_up_max_entry_price,
+        short_round_up_max_extra_usd=settings.selective_follow_short_round_up_max_extra_usd,
+    ),
 )
 
 watchlist_registry = WatchlistRegistry(
