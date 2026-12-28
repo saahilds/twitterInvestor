@@ -35,7 +35,7 @@ class TweetData:
     media_urls: list[str] = field(default_factory=list)
 
 
-_EXTRACT_ARTICLE_ROWS_JS = """(articles) => {
+_EXTRACT_ARTICLE_ROWS_JS = r"""(articles) => {
   return articles.map((article) => {
     const linkNode = article.querySelector('a[href*="/status/"]');
     const timeNode = article.querySelector('time');
@@ -44,12 +44,17 @@ _EXTRACT_ARTICLE_ROWS_JS = """(articles) => {
     const media = [...article.querySelectorAll('img')]
       .map((img) => img.getAttribute('src') || '')
       .filter((src) => src.includes('pbs.twimg.com/media'));
+    const socialNodes = [...article.querySelectorAll('[data-testid="socialContext"]')];
+    const socialText = socialNodes.map((node) => node.innerText || '').join(' ');
+    const leadingLines = (article.innerText || '').split('\n').slice(0, 3).join(' ');
+    const isPinned = /\bpinned\b/i.test(socialText) || /^\s*pinned\b/i.test(leadingLines);
     return {
       href: linkNode ? linkNode.getAttribute('href') : null,
       datetime: timeNode ? timeNode.getAttribute('datetime') : null,
       text: text || '',
       isReply: article.innerText.includes('Replying to'),
       isRetweet: article.innerText.includes('Reposted'),
+      isPinned: isPinned,
       media: media,
     };
   });
@@ -701,6 +706,7 @@ class PlaywrightTwitterClient:
         scroll_pause_ms: int,
     ) -> dict[str, TweetData]:
         collected: dict[str, TweetData] = {}
+        pinned_ids: set[str] = set()
         stagnant_rounds = 0
 
         for scroll_idx in range(max_scrolls + 1):
@@ -708,25 +714,30 @@ class PlaywrightTwitterClient:
             new_in_round = 0
             for row in rows:
                 tweet = _row_to_tweet(row)
-                if tweet is None or tweet.tweet_id in collected:
+                if tweet is None:
+                    continue
+                if _row_is_pinned(row):
+                    pinned_ids.add(tweet.tweet_id)
+                if tweet.tweet_id in collected:
                     continue
                 collected[tweet.tweet_id] = tweet
                 new_in_round += 1
 
-            if collected:
-                oldest = min(item.posted_at for item in collected.values())
-                if oldest < since_utc:
-                    self.logger.info(
-                        "backfill_reached_since_boundary",
-                        extra={
-                            "event_type": "backfill",
-                            "oldest_posted_at": oldest.isoformat(),
-                            "since": since_utc.isoformat(),
-                            "scroll_round": scroll_idx,
-                            "collected": len(collected),
-                        },
-                    )
-                    break
+            # A pinned post sits at the top of the profile and is often older
+            # than `since`. Using the global minimum would stop on scroll 0.
+            oldest = oldest_chronological_posted_at(list(collected.values()), pinned_ids)
+            if oldest is not None and oldest < since_utc:
+                self.logger.info(
+                    "backfill_reached_since_boundary",
+                    extra={
+                        "event_type": "backfill",
+                        "oldest_posted_at": oldest.isoformat(),
+                        "since": since_utc.isoformat(),
+                        "scroll_round": scroll_idx,
+                        "collected": len(collected),
+                    },
+                )
+                break
 
             if scroll_idx >= max_scrolls:
                 break
@@ -793,6 +804,43 @@ def _extract_status_id(href: str) -> str | None:
     if match:
         return match.group(1)
     return None
+
+
+def _row_is_pinned(row: dict) -> bool:
+    return bool(row.get("isPinned"))
+
+
+def oldest_chronological_posted_at(
+    tweets_in_timeline_order: list[TweetData],
+    pinned_ids: set[str] | None = None,
+) -> datetime | None:
+    """Oldest posted_at among chronological, non-pinned timeline tweets.
+
+    X profiles show a pinned post above newer tweets. That post, and any other
+    out-of-order older post at the head of the timeline, must not drive the
+    ``since`` stop condition.
+    """
+    pinned = pinned_ids or set()
+    ordered = [tweet for tweet in tweets_in_timeline_order if tweet.tweet_id not in pinned]
+    if not ordered:
+        return None
+
+    newest_after: list[datetime | None] = [None] * len(ordered)
+    running_newest: datetime | None = None
+    for index in range(len(ordered) - 1, -1, -1):
+        newest_after[index] = running_newest
+        posted_at = ordered[index].posted_at
+        if running_newest is None or posted_at > running_newest:
+            running_newest = posted_at
+
+    chronological = [
+        tweet
+        for index, tweet in enumerate(ordered)
+        if newest_after[index] is None or tweet.posted_at >= newest_after[index]
+    ]
+    if not chronological:
+        return None
+    return min(tweet.posted_at for tweet in chronological)
 
 
 def _row_to_tweet(row: dict) -> TweetData | None:
