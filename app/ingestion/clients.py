@@ -37,17 +37,32 @@ class TweetData:
 
 _EXTRACT_ARTICLE_ROWS_JS = r"""(articles) => {
   return articles.map((article) => {
-    const linkNode = article.querySelector('a[href*="/status/"]');
-    const timeNode = article.querySelector('time');
-    const tweetTextNode = article.querySelector('[data-testid="tweetText"]');
+    const quoteRoot = article.querySelector('[data-testid="quoteTweet"]');
+    const inQuote = (node) => Boolean(quoteRoot && node && quoteRoot.contains(node));
+    const timeNode = [...article.querySelectorAll('time')].find((node) => !inQuote(node)) || null;
+    const permalink = timeNode ? timeNode.closest('a[href*="/status/"]') : null;
+    const linkNode = permalink
+      || [...article.querySelectorAll('a[href*="/status/"]')].find((node) => !inQuote(node))
+      || null;
+    const tweetTextNode = [...article.querySelectorAll('[data-testid="tweetText"]')]
+      .find((node) => !inQuote(node)) || null;
     const text = tweetTextNode ? tweetTextNode.innerText : article.innerText;
     const media = [...article.querySelectorAll('img')]
       .map((img) => img.getAttribute('src') || '')
       .filter((src) => src.includes('pbs.twimg.com/media'));
-    const socialNodes = [...article.querySelectorAll('[data-testid="socialContext"]')];
+    const socialNodes = [...article.querySelectorAll('[data-testid="socialContext"]')]
+      .filter((node) => !inQuote(node));
     const socialText = socialNodes.map((node) => node.innerText || '').join(' ');
-    const leadingLines = (article.innerText || '').split('\n').slice(0, 3).join(' ');
-    const isPinned = /\bpinned\b/i.test(socialText) || /^\s*pinned\b/i.test(leadingLines);
+    const pinIcon = [...article.querySelectorAll('svg')].some((svg) => {
+      if (inQuote(svg)) return false;
+      const icon = `${svg.getAttribute('data-icon') || ''} ${svg.getAttribute('data-testid') || ''}`;
+      return /icon-pin/i.test(icon);
+    });
+    const leadingSource = quoteRoot
+      ? (article.innerText || '').replace(quoteRoot.innerText || '', '')
+      : (article.innerText || '');
+    const leadingLine = (leadingSource.split('\n').find((line) => line.trim()) || '');
+    const isPinned = /\bpinned\b/i.test(socialText) || pinIcon || /^\s*pinned\b/i.test(leadingLine);
     return {
       href: linkNode ? linkNode.getAttribute('href') : null,
       datetime: timeNode ? timeNode.getAttribute('datetime') : null,
@@ -707,6 +722,7 @@ class PlaywrightTwitterClient:
     ) -> dict[str, TweetData]:
         collected: dict[str, TweetData] = {}
         pinned_ids: set[str] = set()
+        timed_ids: set[str] = set()
         stagnant_rounds = 0
 
         for scroll_idx in range(max_scrolls + 1):
@@ -718,15 +734,28 @@ class PlaywrightTwitterClient:
                     continue
                 if _row_is_pinned(row):
                     pinned_ids.add(tweet.tweet_id)
-                if tweet.tweet_id in collected:
+                parseable_time = _has_parseable_x_datetime(row.get("datetime"))
+                if parseable_time:
+                    timed_ids.add(tweet.tweet_id)
+                existing = collected.get(tweet.tweet_id)
+                if existing is not None:
+                    if parseable_time:
+                        existing.posted_at = tweet.posted_at
                     continue
                 collected[tweet.tweet_id] = tweet
                 new_in_round += 1
 
             # A pinned post sits at the top of the profile and is often older
             # than `since`. Using the global minimum would stop on scroll 0.
-            oldest = oldest_chronological_posted_at(list(collected.values()), pinned_ids)
-            if oldest is not None and oldest < since_utc:
+            # Also wait until a chronological tweet inside the window has been
+            # seen, so a pin-only first paint cannot abort the backfill.
+            boundary_tweets = [
+                tweet for tweet in collected.values() if tweet.tweet_id in timed_ids
+            ]
+            chronological = chronological_timeline_tweets(boundary_tweets, pinned_ids)
+            oldest = min((tweet.posted_at for tweet in chronological), default=None)
+            saw_in_window = any(tweet.posted_at >= since_utc for tweet in chronological)
+            if oldest is not None and oldest < since_utc and saw_in_window:
                 self.logger.info(
                     "backfill_reached_since_boundary",
                     extra={
@@ -789,13 +818,24 @@ class MockTwitterClient:
         )
 
 
-def _parse_x_datetime(raw_datetime: object) -> datetime:
+def _parse_x_datetime_strict(raw_datetime: object) -> datetime | None:
     if isinstance(raw_datetime, str) and raw_datetime:
         normalized = raw_datetime.replace("Z", "+00:00")
         try:
             return datetime.fromisoformat(normalized)
         except ValueError:
-            pass
+            return None
+    return None
+
+
+def _has_parseable_x_datetime(raw_datetime: object) -> bool:
+    return _parse_x_datetime_strict(raw_datetime) is not None
+
+
+def _parse_x_datetime(raw_datetime: object) -> datetime:
+    parsed = _parse_x_datetime_strict(raw_datetime)
+    if parsed is not None:
+        return parsed
     return datetime.now(timezone.utc)
 
 
@@ -810,20 +850,19 @@ def _row_is_pinned(row: dict) -> bool:
     return bool(row.get("isPinned"))
 
 
-def oldest_chronological_posted_at(
+def chronological_timeline_tweets(
     tweets_in_timeline_order: list[TweetData],
     pinned_ids: set[str] | None = None,
-) -> datetime | None:
-    """Oldest posted_at among chronological, non-pinned timeline tweets.
+) -> list[TweetData]:
+    """Timeline tweets that can drive the ``since`` stop, in collection order.
 
     X profiles show a pinned post above newer tweets. That post, and any other
-    out-of-order older post at the head of the timeline, must not drive the
-    ``since`` stop condition.
+    out-of-order older post, must not drive the ``since`` stop condition.
     """
     pinned = pinned_ids or set()
     ordered = [tweet for tweet in tweets_in_timeline_order if tweet.tweet_id not in pinned]
     if not ordered:
-        return None
+        return []
 
     newest_after: list[datetime | None] = [None] * len(ordered)
     running_newest: datetime | None = None
@@ -833,11 +872,19 @@ def oldest_chronological_posted_at(
         if running_newest is None or posted_at > running_newest:
             running_newest = posted_at
 
-    chronological = [
+    return [
         tweet
         for index, tweet in enumerate(ordered)
         if newest_after[index] is None or tweet.posted_at >= newest_after[index]
     ]
+
+
+def oldest_chronological_posted_at(
+    tweets_in_timeline_order: list[TweetData],
+    pinned_ids: set[str] | None = None,
+) -> datetime | None:
+    """Oldest posted_at among chronological, non-pinned timeline tweets."""
+    chronological = chronological_timeline_tweets(tweets_in_timeline_order, pinned_ids)
     if not chronological:
         return None
     return min(tweet.posted_at for tweet in chronological)
